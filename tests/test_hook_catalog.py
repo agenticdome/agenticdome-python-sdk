@@ -1,5 +1,7 @@
 import json
 import re
+import copy
+import pytest
 from pathlib import Path
 
 from agenticdome_sdk.hook_catalog import (
@@ -134,6 +136,37 @@ def test_typescript_release_versions_do_not_change_python_hook_contract_digest(m
         PUBLISHED_AGENTICDOME_PACKAGES["agenticdome-openclaw-security"], "version", "999.0.1"
     )
     assert catalog_digest() == before
+
+
+def test_python_contract_retains_the_published_1250_binding_identity(monkeypatch) -> None:
+    import agenticdome_sdk.hook_catalog as catalog
+    fixture = json.loads((PYTHON_SDK_ROOT / "tests/fixtures/python_1250_hook_contract.json").read_text())
+    monkeypatch.setattr(catalog, "FRAMEWORK_HOOK_CATALOG", fixture)
+    assert catalog_digest() == "sha256:f138edf5cbbb47a77d2f9d268281bf29bd8dbe18a397de1c874b0b066d1d57b4"
+
+
+def test_certification_dates_and_npm_runtime_changes_do_not_invalidate_python_clients(monkeypatch) -> None:
+    import agenticdome_sdk.hook_catalog as catalog
+    before = catalog_digest()
+    monkeypatch.setattr(catalog, "CATALOG_VERIFIED_AT", "2099-12-31")
+    for key in ("typescript", "openclaw", "mcp-ts"):
+        changed = copy.deepcopy(FRAMEWORK_HOOK_CATALOG[key])
+        changed["packages"] = {"new-package": {"exact": "999.0.0"}}
+        changed["runtime"] = {"node": ">=999", "openclaw": "2099.1.1"}
+        monkeypatch.setitem(FRAMEWORK_HOOK_CATALOG, key, changed)
+    assert catalog_digest() == before
+
+
+@pytest.mark.parametrize("field,value", [
+    ("attachment_methods", ["a_different_hook"]),
+    ("packages", {"crewai": {"min": "1.15.5", "max": "999.0.0"}}),
+])
+def test_changed_python_hook_contract_cannot_reuse_the_legacy_binding(monkeypatch, field, value) -> None:
+    before = catalog_digest()
+    changed = copy.deepcopy(FRAMEWORK_HOOK_CATALOG["crewai"])
+    changed[field] = value
+    monkeypatch.setitem(FRAMEWORK_HOOK_CATALOG, "crewai", changed)
+    assert catalog_digest() != before
 
 
 def test_certification_bounds_fail_closed() -> None:

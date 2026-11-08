@@ -39,7 +39,7 @@ CATALOG_VERIFIED_AT = str(_CATALOG_SNAPSHOT["verified_at"])
 
 
 _OPENCLAW_RUNTIME_MIN_VERSION = "2026.7.1-2"
-_OPENCLAW_RUNTIME_MAX_VERSION = "2026.10.2"
+_OPENCLAW_RUNTIME_MAX_VERSION = "2026.10.10"
 _OPENCLAW_RUNTIME_VERSION = _OPENCLAW_RUNTIME_MAX_VERSION
 _OPENCLAW_NODE_RANGE = ">=24.16.0 <25 || >=26.1.0"
 
@@ -50,10 +50,11 @@ PUBLISHED_AGENTICDOME_PACKAGES: Dict[str, Dict[str, str]] = {
 }
 
 # Prepared artifacts are kept separate from registry-verified published releases.
-RELEASE_CANDIDATE_PACKAGES = {
-    'agenticdome-python-sdk': {'version': '1.2.50', 'status': 'unpublished'},
-    'agenticdome-sdk': {'version': '0.6.16', 'status': 'unpublished'},
-}
+RELEASE_CANDIDATE_PACKAGES = {}
+if _CATALOG_SNAPSHOT["python_sdk_version"] != PUBLISHED_AGENTICDOME_PACKAGES["agenticdome-python-sdk"]["version"]:
+    RELEASE_CANDIDATE_PACKAGES["agenticdome-python-sdk"] = {
+        "version": _CATALOG_SNAPSHOT["python_sdk_version"], "status": "unpublished",
+    }
 
 
 def _python_contract(
@@ -537,21 +538,28 @@ def framework_contract(key: str, language: Optional[str] = None) -> Optional[Dic
 
 
 def catalog_digest() -> str:
-    # Package versions are signed in the binding and excluded from this
-    # semantic Python hook-contract digest. npm/OpenClaw releases therefore
-    # cannot invalidate an already published Python wheel.
-    frameworks = copy.deepcopy(FRAMEWORK_HOOK_CATALOG)
-    for contract in frameworks.values():
-        for package in list((contract.get("packages") or {}).keys()):
-            if package in PUBLISHED_AGENTICDOME_PACKAGES:
-                contract["packages"][package] = {"binding": "signed_catalog"}
+    # The signed binding covers release versions and certification timestamps.
+    # This identity covers the Python hooks, including their dependency bounds.
+    # npm/OpenClaw metadata must not invalidate an unchanged Python contract.
     payload = {
         "schema": CATALOG_SCHEMA,
-        "verified_at": CATALOG_VERIFIED_AT,
-        "frameworks": frameworks,
+        "frameworks": {
+            key: contract for key, contract in FRAMEWORK_HOOK_CATALOG.items()
+            if contract.get("harness_python")
+        },
     }
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return "sha256:" + hashlib.sha256(encoded).hexdigest()
+    fingerprint = "sha256:" + hashlib.sha256(encoded).hexdigest()
+    # Migration anchor from the registry-verified 1.2.50 wheel (SHA-256
+    # 8223218b7e633e92b8bf1ad49b215c7b900ef438fc10af37269afc40c8900ad2).
+    # Only that exact Python contract retains its legacy identity, so existing
+    # clients can still require exact signed-binding equality. Changed Python
+    # hooks or dependency bounds receive a different digest automatically.
+    legacy_contracts = {
+        "sha256:2ec66d831316bb292269f96b339928531df473d9c9345176d153759541fd7c0e":
+            "sha256:f138edf5cbbb47a77d2f9d268281bf29bd8dbe18a397de1c874b0b066d1d57b4",
+    }
+    return legacy_contracts.get(fingerprint, fingerprint)
 
 
 def harness_compatibility_manifest() -> Dict[str, Dict[str, Any]]:

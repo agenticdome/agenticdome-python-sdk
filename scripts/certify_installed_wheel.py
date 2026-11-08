@@ -13,6 +13,19 @@ import zipfile
 from pathlib import Path
 
 
+def verify_wheel_source(wheel, root):
+    """A matching version label is insufficient when package files drift."""
+    with zipfile.ZipFile(wheel) as archive:
+        packaged = {name for name in archive.namelist() if name.startswith('agenticdome_sdk/') and not name.endswith('/')}
+        source = {path.relative_to(root).as_posix() for path in (root / 'agenticdome_sdk').rglob('*')
+                  if path.is_file() and '__pycache__' not in path.parts and path.suffix in ('.py', '.json', '.cjs')}
+        if packaged != source:
+            raise ValueError('Wheel package file list differs from the release source; rebuild the wheel')
+        for name in packaged:
+            if archive.read(name) != (root / name).read_bytes():
+                raise ValueError(f'Wheel differs from release source at {name}; rebuild the wheel')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--wheel', required=True)
@@ -29,6 +42,10 @@ def main():
     expected = tomllib.loads((root / 'pyproject.toml').read_text())['project']['version']
     if importlib.metadata.version('agenticdome-python-sdk') != expected:
         parser.error('The installed SDK version does not match the release source')
+    try:
+        verify_wheel_source(wheel, root)
+    except ValueError as error:
+        parser.error(str(error))
     installed_root = Path(agenticdome_sdk.__file__).resolve().parent.parent
     verified_files = 0
     with zipfile.ZipFile(wheel) as archive:

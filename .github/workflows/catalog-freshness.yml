@@ -1,0 +1,21 @@
+name: Release catalog freshness
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  registry-catalog:
+    name: Check published registry versions
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Reject a stale embedded release catalog
+        run: python scripts/verify_release_catalog.py --check

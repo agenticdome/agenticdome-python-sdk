@@ -1,0 +1,677 @@
+{
+  "agno": {
+    "adapter_attrs": [
+      {
+        "attrs": [
+          "AgenticDomeAgnoFirewall"
+        ],
+        "module": "agenticdome_sdk.integrations.agno"
+      }
+    ],
+    "adapter_class": "AgenticDomeAgnoFirewall",
+    "adapter_module": "agenticdome_sdk.agno",
+    "agenticdome_package": "agenticdome-python-sdk",
+    "attachment_methods": [
+      "attach_firewall",
+      "secure_tool",
+      "create_hook_bundle"
+    ],
+    "docs": "docs/frameworks/agno.md",
+    "harness_python": true,
+    "label": "Agno",
+    "language": "python",
+    "native_modules": [
+      {
+        "attrs": [
+          "Agent"
+        ],
+        "module": "agno.agent"
+      }
+    ],
+    "native_smoke": {
+      "call": "attach_firewall",
+      "module": "agenticdome_sdk.integrations.agno"
+    },
+    "packages": {
+      "agno": {
+        "max": "3.1.12",
+        "min": "2.8.0"
+      }
+    },
+    "registry": "pypi"
+  },
+  "autogen": {
+    "adapter_attrs": [
+      {
+        "attrs": [
+          "AgenticDomeAutoGenFirewall"
+        ],
+        "module": "agenticdome_sdk.integrations.autogen"
+      }
+    ],
+    "adapter_class": "AgenticDomeAutoGenFirewall",
+    "adapter_module": "agenticdome_sdk.autogen",
+    "agenticdome_package": "agenticdome-python-sdk",
+    "attachment_methods": [
+      "wrap_team",
+      "create_intervention_handler",
+      "wrap_tool_handler"
+    ],
+    "docs": "docs/frameworks/autogen.md",
+    "harness_python": true,
+    "label": "Microsoft AutoGen",
+    "language": "python",
+    "native_modules": [
+      {
+        "attrs": [
+          "AssistantAgent"
+        ],
+        "module": "autogen_agentchat.agents"
+      },
+      {
+        "attrs": [
+          "RoundRobinGroupChat"
+        ],
+        "module": "autogen_agentchat.teams"
+      }
+    ],
+    "native_smoke": {
+      "call": "wrap_team",
+      "module": "agenticdome_sdk.integrations.autogen"
+    },
+    "packages": {
+      "autogen-agentchat": {
+        "exact": "0.7.5"
+      }
+    },
+    "registry": "pypi"
+  },
+  "bedrock": {
+    "adapter_attrs": [
+      {
+        "attrs": [
+          "AgenticDomeAWSBedrockFirewall"
+        ],
+        "module": "agenticdome_sdk.integrations.aws_bedrock"
+      }
+    ],
+    "adapter_class": "AgenticDomeAWSBedrockFirewall",
+    "adapter_module": "agenticdome_sdk.aws_bedrock",
+    "agenticdome_package": "agenticdome-python-sdk",
+    "attachment_methods": [
+      "converse_securely",
+      "wrap_tool_handler",
+      "wrap_action_group_lambda"
+    ],
+    "docs": "docs/frameworks/aws-bedrock.md",
+    "harness_python": true,
+    "label": "AWS Bedrock Agents",
+    "language": "python",
+    "native_modules": [
+      {
+        "attrs": [
+          "client"
+        ],
+        "module": "boto3"
+      }
+    ],
+    "native_smoke": {
+      "call": "wrap_tool_handler",
+      "module": "agenticdome_sdk.integrations.aws_bedrock"
+    },
+    "packages": {
+      "boto3": {
+        "max": "1.43.123",
+        "min": "1.43.54"
+      }
+    },
+    "registry": "pypi"
+  },
+  "claude": {
+    "adapter_attrs": [
+      {
+        "attrs": [
+          "AgenticDomeClaudeFirewall"
+        ],
+        "module": "agenticdome_sdk.integrations.claude"
+      }
+    ],
+    "adapter_class": "AgenticDomeClaudeFirewall",
+    "adapter_module": "agenticdome_sdk.claude",
+    "agenticdome_package": "agenticdome-python-sdk",
+    "attachment_methods": [
+      "install_on_options",
+      "secure_query",
+      "run_client_securely",
+      "secure_sdk_tool"
+    ],
+    "docs": "docs/frameworks/claude-agent-sdk.md",
+    "harness_python": true,
+    "label": "Claude Agent SDK",
+    "language": "python",
+    "native_modules": [
+      {
+        "attrs": [
+          "ClaudeAgentOptions",
+          "ClaudeSDKClient",
+          "HookMatcher",
+          "query",
+          "tool"
+        ],
+        "module": "claude_agent_sdk"
+      }
+    ],
+    "native_smoke": {
+      "call": "install_on_options",
+      "module": "agenticdome_sdk.integrations.claude"
+    },
+    "packages": {
+      "claude-agent-sdk": {
+        "max": "0.2.176",
+        "min": "0.2.126"
+      }
+    },
+    "registry": "pypi"
+  },
+  "crewai": {
+    "adapter_attrs": [
+      {
+        "attrs": [
+          "AgenticDomeCrewAIFirewall"
+        ],
+        "module": "agenticdome_sdk.integrations.crewai"
+      },
+      {
+        "attrs": [
+          "AgenticDomeCrewAIEventListener",
+          "install_crewai_firewall",
+          "secure_tool"
+        ],
+        "module": "agenticdome_sdk.integrations.crewai"
+      }
+    ],
+    "adapter_class": "AgenticDomeCrewAIFirewall",
+    "adapter_module": "agenticdome_sdk.crewai",
+    "agenticdome_package": "agenticdome-python-sdk",
+    "attachment_methods": [
+      "attach",
+      "secure_tool"
+    ],
+    "docs": "docs/frameworks/crewai.md",
+    "harness_python": true,
+    "label": "CrewAI",
+    "language": "python",
+    "native_modules": [
+      {
+        "attrs": [
+          "register_before_tool_call_hook",
+          "register_after_tool_call_hook",
+          "register_before_llm_call_hook",
+          "register_after_llm_call_hook"
+        ],
+        "module": "crewai.hooks"
+      }
+    ],
+    "native_smoke": {
+      "call": "install_crewai_firewall",
+      "module": "agenticdome_sdk.integrations.crewai"
+    },
+    "packages": {
+      "crewai": {
+        "max": "1.15.34",
+        "min": "1.15.5"
+      }
+    },
+    "registry": "pypi"
+  },
+  "custom-python": {
+    "adapter_attrs": [
+      {
+        "attrs": [
+          "AgenticDomeClient"
+        ],
+        "module": "agenticdome_sdk"
+      }
+    ],
+    "adapter_class": "AgenticDomeClient",
+    "adapter_module": "agenticdome_sdk.client",
+    "agenticdome_package": "agenticdome-python-sdk",
+    "attachment_methods": [
+      "guardrail_validate",
+      "mesh_validate",
+      "execute_http",
+      "execute_graphql"
+    ],
+    "docs": "docs/frameworks/custom-python.md",
+    "harness_python": true,
+    "label": "Custom Python",
+    "language": "python",
+    "native_modules": [],
+    "native_smoke": {},
+    "packages": {},
+    "registry": "pypi"
+  },
+  "foundry": {
+    "adapter_attrs": [
+      {
+        "attrs": [
+          "AgenticDomeMicrosoftAIFoundryFirewall"
+        ],
+        "module": "agenticdome_sdk.integrations.microsoft_ai_foundry"
+      }
+    ],
+    "adapter_class": "AgenticDomeMicrosoftAIFoundryFirewall",
+    "adapter_module": "agenticdome_sdk.microsoft_ai_foundry",
+    "agenticdome_package": "agenticdome-python-sdk",
+    "attachment_methods": [
+      "install_on_client",
+      "wrap_tool_executor",
+      "run_secure"
+    ],
+    "docs": "docs/frameworks/microsoft-ai-foundry.md",
+    "harness_python": true,
+    "label": "Microsoft AI Foundry",
+    "language": "python",
+    "native_modules": [
+      {
+        "attrs": [
+          "AIProjectClient"
+        ],
+        "module": "azure.ai.projects"
+      },
+      {
+        "attrs": [
+          "DefaultAzureCredential"
+        ],
+        "module": "azure.identity"
+      }
+    ],
+    "native_smoke": {
+      "call": "install_on_client",
+      "module": "agenticdome_sdk.integrations.microsoft_ai_foundry"
+    },
+    "packages": {
+      "azure-ai-projects": {
+        "max": "2.10.0",
+        "min": "2.3.0"
+      },
+      "azure-identity": {
+        "max": "1.27.0",
+        "min": "1.25.3"
+      }
+    },
+    "registry": "pypi"
+  },
+  "google-adk": {
+    "adapter_attrs": [
+      {
+        "attrs": [
+          "AgenticDomeGoogleADKFirewall"
+        ],
+        "module": "agenticdome_sdk.integrations.google_adk"
+      }
+    ],
+    "adapter_class": "AgenticDomeGoogleADKFirewall",
+    "adapter_module": "agenticdome_sdk.google_adk",
+    "agenticdome_package": "agenticdome-python-sdk",
+    "attachment_methods": [
+      "build_callback_kwargs",
+      "install_on_agent",
+      "wrap_tool_handler"
+    ],
+    "docs": "docs/frameworks/google-adk.md",
+    "harness_python": true,
+    "label": "Google ADK",
+    "language": "python",
+    "native_modules": [
+      {
+        "attrs": [
+          "Agent"
+        ],
+        "module": "google.adk.agents"
+      },
+      {
+        "attrs": [
+          "FunctionTool"
+        ],
+        "module": "google.adk.tools"
+      }
+    ],
+    "native_smoke": {
+      "call": "build_callback_kwargs",
+      "module": "agenticdome_sdk.integrations.google_adk"
+    },
+    "packages": {
+      "google-adk": {
+        "max": "2.13.0",
+        "min": "2.5.0"
+      }
+    },
+    "registry": "pypi"
+  },
+  "langgraph": {
+    "adapter_attrs": [
+      {
+        "attrs": [
+          "AgenticDomeLangGraphFirewall"
+        ],
+        "module": "agenticdome_sdk.integrations.langgraph"
+      },
+      {
+        "attrs": [
+          "AgenticDomeLangChainMiddleware",
+          "secure_tool_node"
+        ],
+        "module": "agenticdome_sdk.integrations.langgraph"
+      }
+    ],
+    "adapter_class": "AgenticDomeLangGraphFirewall",
+    "adapter_module": "agenticdome_sdk.langgraph",
+    "agenticdome_package": "agenticdome-python-sdk",
+    "attachment_methods": [
+      "input_node",
+      "transition_node",
+      "output_node",
+      "as_langchain_middleware"
+    ],
+    "docs": "docs/frameworks/langgraph.md",
+    "harness_python": true,
+    "label": "LangGraph / LangChain",
+    "language": "python",
+    "native_modules": [
+      {
+        "attrs": [
+          "StateGraph"
+        ],
+        "module": "langgraph.graph"
+      },
+      {
+        "attrs": [
+          "AgentMiddleware"
+        ],
+        "module": "langchain.agents.middleware"
+      }
+    ],
+    "native_smoke": {
+      "call": "as_langchain_middleware",
+      "module": "agenticdome_sdk.integrations.langgraph"
+    },
+    "packages": {
+      "langchain-core": {
+        "max": "1.7.3",
+        "min": "1.5.0"
+      },
+      "langgraph": {
+        "max": "1.2.19",
+        "min": "1.2.9"
+      }
+    },
+    "registry": "pypi"
+  },
+  "llamaindex": {
+    "adapter_attrs": [
+      {
+        "attrs": [
+          "AgenticDomeLlamaIndexFirewall"
+        ],
+        "module": "agenticdome_sdk.integrations.llamaindex"
+      }
+    ],
+    "adapter_class": "AgenticDomeLlamaIndexFirewall",
+    "adapter_module": "agenticdome_sdk.llamaindex",
+    "agenticdome_package": "agenticdome-python-sdk",
+    "attachment_methods": [
+      "to_function_tool",
+      "wrap_query_engine",
+      "run_query_securely"
+    ],
+    "docs": "docs/frameworks/llamaindex.md",
+    "harness_python": true,
+    "label": "LlamaIndex",
+    "language": "python",
+    "native_modules": [
+      {
+        "attrs": [
+          "FunctionTool"
+        ],
+        "module": "llama_index.core.tools"
+      },
+      {
+        "attrs": [
+          "FunctionAgent"
+        ],
+        "module": "llama_index.core.agent.workflow"
+      }
+    ],
+    "native_smoke": {
+      "call": "to_function_tool",
+      "module": "agenticdome_sdk.integrations.llamaindex"
+    },
+    "packages": {
+      "llama-index": {
+        "max": "0.14.25",
+        "min": "0.14.23"
+      }
+    },
+    "registry": "pypi"
+  },
+  "mcp": {
+    "adapter_attrs": [
+      {
+        "attrs": [
+          "AgenticDomeMCPFirewall"
+        ],
+        "module": "agenticdome_sdk.integrations.mcp"
+      }
+    ],
+    "adapter_class": "AgenticDomeMCPHostFirewall",
+    "adapter_module": "agenticdome_sdk.mcp_host",
+    "agenticdome_package": "agenticdome-python-sdk",
+    "attachment_methods": [
+      "screen_upstream_prompt",
+      "authorize_mcp_tool_call",
+      "authorize_mcp_method",
+      "sanitize_text",
+      "sanitize_mcp_result",
+      "review_forwarded_response",
+      "forward_with_firewall"
+    ],
+    "docs": "docs/mcp-integration.md",
+    "external_sdk": {
+      "certification": "version_range",
+      "note": "The Python harness installs and verifies the external PyPI mcp package, its native imports, and the AgenticDome host/gateway firewall adapter.",
+      "package": "mcp",
+      "relationship": "certified_dependency"
+    },
+    "harness_python": true,
+    "integration_scope": "external_sdk_host_gateway",
+    "label": "MCP Host / Gateway Firewall (Python)",
+    "language": "python",
+    "native_modules": [
+      {
+        "attrs": [
+          "FastMCP"
+        ],
+        "module": "mcp.server.fastmcp"
+      },
+      {
+        "attrs": [
+          "ClientSession"
+        ],
+        "module": "mcp.client.session"
+      }
+    ],
+    "native_smoke": {
+      "call": "authorize_mcp_tool_call",
+      "module": "agenticdome_sdk.integrations.mcp"
+    },
+    "packages": {
+      "mcp": {
+        "max": "2.2.0",
+        "min": "1.26.0"
+      }
+    },
+    "registry": "pypi"
+  },
+  "microsoft-agent": {
+    "adapter_attrs": [
+      {
+        "attrs": [
+          "AgenticDomeMicrosoftAgentFirewall"
+        ],
+        "module": "agenticdome_sdk.integrations.microsoft_agent_framework"
+      }
+    ],
+    "adapter_class": "AgenticDomeMicrosoftAgentFirewall",
+    "adapter_module": "agenticdome_sdk.microsoft_agent_framework",
+    "agenticdome_package": "agenticdome-python-sdk",
+    "attachment_methods": [
+      "install_on_agent",
+      "wrap_tool_handler",
+      "run_agent_securely"
+    ],
+    "docs": "docs/frameworks/microsoft-agent-framework.md",
+    "harness_python": true,
+    "label": "Microsoft Agent Framework",
+    "language": "python",
+    "native_modules": [],
+    "native_smoke": {
+      "call": "install_on_agent",
+      "module": "agenticdome_sdk.integrations.microsoft_agent_framework"
+    },
+    "packages": {},
+    "registry": "pypi"
+  },
+  "openai-agents": {
+    "adapter_attrs": [
+      {
+        "attrs": [
+          "AgenticDomeOpenAIAgentsFirewall"
+        ],
+        "module": "agenticdome_sdk.integrations.openai_agents"
+      }
+    ],
+    "adapter_class": "AgenticDomeOpenAIAgentsFirewall",
+    "adapter_module": "agenticdome_sdk.openai_agents",
+    "agenticdome_package": "agenticdome-python-sdk",
+    "attachment_methods": [
+      "run_agent_securely",
+      "wrap_tool_handler",
+      "create_input_guardrail"
+    ],
+    "docs": "docs/frameworks/openai-agents.md",
+    "harness_python": true,
+    "label": "OpenAI Agents SDK",
+    "language": "python",
+    "native_modules": [
+      {
+        "attrs": [
+          "Agent",
+          "Runner",
+          "function_tool"
+        ],
+        "module": "agents"
+      }
+    ],
+    "native_smoke": {
+      "call": "create_input_guardrail",
+      "module": "agenticdome_sdk.integrations.openai_agents"
+    },
+    "packages": {
+      "openai-agents": {
+        "max": "0.24.0",
+        "min": "0.18.3"
+      }
+    },
+    "registry": "pypi"
+  },
+  "pydanticai": {
+    "adapter_attrs": [
+      {
+        "attrs": [
+          "CyberSecFirewall"
+        ],
+        "module": "agenticdome_sdk.integrations.pydanticai"
+      },
+      {
+        "attrs": [
+          "install_pydanticai_firewall",
+          "secure_tool"
+        ],
+        "module": "agenticdome_sdk.integrations.pydanticai"
+      }
+    ],
+    "adapter_class": "CyberSecFirewall",
+    "adapter_module": "agenticdome_sdk.pydantic",
+    "agenticdome_package": "agenticdome-python-sdk",
+    "attachment_methods": [
+      "install_native_hooks",
+      "secure_tool"
+    ],
+    "docs": "docs/frameworks/pydanticai.md",
+    "harness_python": true,
+    "label": "Pydantic AI",
+    "language": "python",
+    "native_modules": [
+      {
+        "attrs": [
+          "Agent",
+          "RunContext"
+        ],
+        "module": "pydantic_ai"
+      }
+    ],
+    "native_smoke": {
+      "call": "install_pydanticai_firewall",
+      "module": "agenticdome_sdk.integrations.pydanticai"
+    },
+    "packages": {
+      "pydantic-ai": {
+        "max": "2.64.0",
+        "min": "2.16.0"
+      }
+    },
+    "registry": "pypi"
+  },
+  "smolagents": {
+    "adapter_attrs": [
+      {
+        "attrs": [
+          "AgenticDomeSmolagentsFirewall"
+        ],
+        "module": "agenticdome_sdk.integrations.smolagents"
+      }
+    ],
+    "adapter_class": "AgenticDomeSmolagentsFirewall",
+    "adapter_module": "agenticdome_sdk.smolagents",
+    "agenticdome_package": "agenticdome-python-sdk",
+    "attachment_methods": [
+      "attach_firewall",
+      "run_agent_securely",
+      "wrap_tool"
+    ],
+    "docs": "docs/frameworks/smolagents.md",
+    "harness_python": true,
+    "label": "Hugging Face smolagents",
+    "language": "python",
+    "native_modules": [
+      {
+        "attrs": [
+          "CodeAgent",
+          "ToolCallingAgent"
+        ],
+        "module": "smolagents"
+      }
+    ],
+    "native_smoke": {
+      "call": "attach_firewall",
+      "module": "agenticdome_sdk.integrations.smolagents"
+    },
+    "packages": {
+      "smolagents": {
+        "exact": "1.26.0"
+      }
+    },
+    "registry": "pypi"
+  }
+}
