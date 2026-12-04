@@ -2326,7 +2326,7 @@ Start with the dedicated [MCP Host and Gateway Action Firewall guide](https://gi
 pip install "agenticdome-python-sdk[mcp]"
 ```
 
-**MCP package compatibility:** the `[mcp]` extra currently installs the externally certified PyPI range `mcp>=1.26.0,<=2.2.0`. That is the supported range of the third-party `mcp` package, not the version of AgenticDome's SDK. MCP 2.0 removed the certified `mcp.server.fastmcp` import surface used by the earlier native compatibility test. AgenticDome's transport-independent JSON-RPC firewall has since passed the isolated MCP 2.x certification matrix through 2.2.0 while preserving the 1.26.0 floor. CrewAI 1.15.x combined installations can still resolve the narrower MCP 1.28.x line according to CrewAI's dependency constraint; this does not reduce the independently certified AgenticDome range.
+**MCP package compatibility:** the `[mcp]` extra uses the certified dependency range declared in the installed SDK release metadata and its matching [package configuration](pyproject.toml). See the [MCP integration guide](docs/mcp-integration.md) for the command to check the installed range. MCP 2.0 removed the certified `mcp.server.fastmcp` import surface used by the earlier native compatibility test. The transport-independent JSON-RPC firewall is tested at the certified floor and ceiling. Installing alongside another framework can narrow the range that the dependency resolver can select.
 
 **Wrap the forwarding boundary** — the full host flow is `JSON-RPC request → rate limit / upstream prompt screen → method authorization → optional delegation-token verification → third-party MCP server → list filtering / result sanitization → client`:
 

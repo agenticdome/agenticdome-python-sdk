@@ -73,6 +73,8 @@ def build_hook_manifest(
     private_key_pem: str, sdk_version: str, framework_versions: Optional[Dict[str, str]] = None,
     high_impact_actions: Optional[Iterable[str]] = None, build_sha256: Optional[str] = None,
     sdk_checksum: Optional[str] = None, ttl_seconds: int = 600,
+    egress_allowlist_sha256: Optional[str] = None, direct_secret_destinations: Optional[Iterable[str]] = None,
+    egress_mode: Optional[str] = None,
 ) -> Dict[str, Any]:
     now = int(time.time())
     claims: Dict[str, Any] = {
@@ -92,12 +94,19 @@ def build_hook_manifest(
         "started_at": datetime.fromtimestamp(now, timezone.utc).isoformat(),
         "expires_at": datetime.fromtimestamp(now + max(60, min(ttl_seconds, 600)), timezone.utc).isoformat(),
     }
+    if egress_allowlist_sha256 is not None:
+        claims["egress_allowlist_sha256"] = egress_allowlist_sha256
+        if egress_mode is not None:
+            claims["egress_mode"] = _egress_mode(egress_mode)
+    if direct_secret_destinations is not None:
+        claims["direct_secret_destinations"] = sorted(set(direct_secret_destinations))
     return {**claims, "signature": sign_claims(claims, private_key_pem)}
 
 
 def build_hook_heartbeat(
     *, tenant_id: str, workload_uuid: str, deployment_id: str, manifest_sha256: str,
     active_hooks: Iterable[str], sequence: int, private_key_pem: str, ttl_seconds: int = 120,
+    egress_allowlist_sha256: Optional[str] = None, egress_mode: Optional[str] = None,
 ) -> Dict[str, Any]:
     now = int(time.time())
     claims: Dict[str, Any] = {
@@ -112,7 +121,19 @@ def build_hook_heartbeat(
         "observed_at": datetime.fromtimestamp(now, timezone.utc).isoformat(),
         "expires_at": datetime.fromtimestamp(now + max(30, min(ttl_seconds, 300)), timezone.utc).isoformat(),
     }
+    if egress_allowlist_sha256 is not None:
+        claims["egress_allowlist_sha256"] = egress_allowlist_sha256
+        if egress_mode is not None:
+            claims["egress_mode"] = _egress_mode(egress_mode)
     return {**claims, "signature": sign_claims(claims, private_key_pem)}
+
+
+def _egress_mode(value: str) -> str:
+    """AGENTICDOME_EGRESS_MODE: observe or enforce, reported next to the signed allow-list fingerprint."""
+    mode = str(value).strip().lower()
+    if mode not in ("observe", "enforce"):
+        raise ValueError("AGENTICDOME_EGRESS_MODE must be observe or enforce.")
+    return mode
 
 
 def manifest_sha256(manifest: Dict[str, Any]) -> str:
@@ -134,7 +155,9 @@ class RuntimeCoverageAttestor:
 
     def __init__(self, *, portal: str, tenant_id: str, workload_uuid: str, deployment_id: str,
                  private_key_pem: str, expected_hooks: Iterable[str], sdk_version: str,
-                 high_impact_actions: Optional[Iterable[str]] = None, heartbeat_seconds: int = 60):
+                 high_impact_actions: Optional[Iterable[str]] = None, heartbeat_seconds: int = 60,
+                 egress_allowlist_sha256: Optional[str] = None, direct_secret_destinations: Optional[Iterable[str]] = None,
+                 egress_mode: Optional[str] = None):
         self.portal = portal.rstrip("/")
         self.tenant_id = tenant_id
         self.workload_uuid = workload_uuid
@@ -144,6 +167,9 @@ class RuntimeCoverageAttestor:
         self.observed_hooks: set[str] = set()
         self.sdk_version = sdk_version
         self.high_impact_actions = set(str(item) for item in (high_impact_actions or []) if item)
+        self.egress_allowlist_sha256 = egress_allowlist_sha256
+        self.egress_mode = _egress_mode(egress_mode) if egress_mode else None
+        self.direct_secret_destinations = tuple(direct_secret_destinations) if direct_secret_destinations is not None else None
         self.heartbeat_seconds = max(15, min(int(heartbeat_seconds), 120))
         self.sequence = 0
         self.current_manifest_sha256 = ""
@@ -159,10 +185,15 @@ class RuntimeCoverageAttestor:
         if not all(values.values()):
             return None
         key = Path(values["AGENTICDOME_ATTESTATION_KEY_PATH"]).read_text(encoding="ascii")
+        declarations = os.getenv("AGENTICDOME_DIRECT_SECRET_DESTINATIONS")
         return cls(portal=values["AGENTICDOME_CONTROL_PLANE_URL"], tenant_id=values["AGENTICDOME_TENANT_ID"],
                    workload_uuid=values["AGENTICDOME_WORKLOAD_UUID"], deployment_id=values["AGENTICDOME_DEPLOYMENT_ID"],
                    private_key_pem=key, expected_hooks=expected_hooks, sdk_version=os.getenv("AGENTICDOME_SDK_VERSION", "unknown"),
-                   high_impact_actions=high_impact_actions)
+                   high_impact_actions=high_impact_actions,
+                   egress_allowlist_sha256=os.getenv("AGENTICDOME_EGRESS_ALLOWLIST_SHA256") or None,
+                   # An unrecognised value is not reported (it then counts as observing), never guessed as enforce.
+                   egress_mode=(os.getenv("AGENTICDOME_EGRESS_MODE") or "").strip().lower() if (os.getenv("AGENTICDOME_EGRESS_MODE") or "").strip().lower() in ("observe", "enforce") else None,
+                   direct_secret_destinations=None if declarations is None else [item.strip() for item in declarations.split(",") if item.strip()])
 
     def observe(self, hook_id: str) -> None:
         if hook_id:
@@ -186,7 +217,10 @@ class RuntimeCoverageAttestor:
         manifest = build_hook_manifest(tenant_id=self.tenant_id, workload_uuid=self.workload_uuid,
                                        deployment_id=self.deployment_id, expected_hooks=self.expected_hooks,
                                        observed_hooks=observed, private_key_pem=self.private_key_pem,
-                                       sdk_version=self.sdk_version, high_impact_actions=self.high_impact_actions)
+                                       sdk_version=self.sdk_version, high_impact_actions=self.high_impact_actions,
+                                       egress_allowlist_sha256=self.egress_allowlist_sha256,
+                                       direct_secret_destinations=self.direct_secret_destinations,
+                                       egress_mode=self.egress_mode)
         _post_json(self.portal + "/api/agentguard/runtime/hook-manifest", manifest)
         self.current_manifest_sha256 = manifest_sha256(manifest)
 
@@ -202,7 +236,9 @@ class RuntimeCoverageAttestor:
                     active = sorted(self.observed_hooks)
                 heartbeat = build_hook_heartbeat(tenant_id=self.tenant_id, workload_uuid=self.workload_uuid,
                                                  deployment_id=self.deployment_id, manifest_sha256=self.current_manifest_sha256,
-                                                 active_hooks=active, sequence=self.sequence, private_key_pem=self.private_key_pem)
+                                                 active_hooks=active, sequence=self.sequence, private_key_pem=self.private_key_pem,
+                                                 egress_allowlist_sha256=self.egress_allowlist_sha256,
+                                                 egress_mode=self.egress_mode)
                 _post_json(self.portal + "/api/agentguard/runtime/hook-heartbeat", heartbeat)
                 self.last_error = None
             except Exception as exc:  # evidence failure is surfaced via stale coverage; action fail-closed remains gateway-owned

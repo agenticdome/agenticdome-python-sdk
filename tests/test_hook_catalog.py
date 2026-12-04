@@ -1,6 +1,7 @@
 import json
 import re
 import copy
+import tomllib
 import pytest
 from pathlib import Path
 
@@ -180,11 +181,18 @@ def test_certification_bounds_fail_closed() -> None:
 def test_mcp_documentation_tracks_certified_range_and_language_specific_scope() -> None:
     mcp = FRAMEWORK_HOOK_CATALOG["mcp"]["packages"]["mcp"]
     range_text = f"mcp>={mcp['min']},<={mcp['max']}"
+    with (PYTHON_SDK_ROOT / "pyproject.toml").open("rb") as package:
+        extras = tomllib.load(package)["project"]["optional-dependencies"]
+    for extra in ("mcp", "all"):
+        assert range_text in extras[extra], f"The [{extra}] extra must match the certified MCP range"
+
     python_readme = (PYTHON_SDK_ROOT / "README.md").read_text(encoding="utf-8")
     python_guide = (PYTHON_SDK_ROOT / "docs" / "mcp-integration.md").read_text(encoding="utf-8")
 
-    assert range_text in python_readme
-    assert range_text in python_guide
+    assert "(pyproject.toml)" in python_readme
+    assert "(../pyproject.toml)" in python_guide
+    for guide in (python_readme, python_guide):
+        assert not re.search(r"`mcp\s*(?:>=|==|<=)\s*\d", guide), "Read the release's MCP range from package metadata"
     assert "MCP 2.0 removed the certified `mcp.server.fastmcp` import surface" in python_readme
 
     typescript_root = MONOREPO_SDK_ROOT / "js" / "agentguard_sdk" / "src"

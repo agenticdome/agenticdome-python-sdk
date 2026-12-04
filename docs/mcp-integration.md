@@ -61,14 +61,19 @@ your threat model requires strict rejection of custom or unknown methods.
 
 ## Supported external MCP package range
 
-The `agenticdome-python-sdk[mcp]` extra currently installs
-`mcp>=1.26.0,<=2.2.0`. This is the certified range of the external PyPI `mcp`
-package; it is not the AgenticDome SDK version. MCP 2.0 removed the
-`mcp.server.fastmcp` import surface used by the earlier native compatibility
-test. AgenticDome's transport-independent JSON-RPC firewall has since passed
-the isolated MCP 2.x certification matrix through 2.2.0 while preserving the
-1.26.0 floor. CrewAI 1.15.x combined installations can still resolve the
-narrower MCP 1.28.x line according to CrewAI's dependency constraint.
+The `agenticdome-python-sdk[mcp]` extra uses the certified range of the
+external PyPI `mcp` package declared in the SDK release metadata. Check the
+`mcp` extra in the [package configuration](../pyproject.toml) for the release
+tag you use, or print the MCP requirement from your installed SDK:
+
+```bash
+python -c "import re; from importlib.metadata import requires; print(next(r.split(';', 1)[0] for r in requires('agenticdome-python-sdk') if re.match(r'mcp\s*[<>=!~(]', r, re.I)))"
+```
+
+MCP 2.0 removed the `mcp.server.fastmcp` import surface used by the earlier
+native compatibility test. The transport-independent JSON-RPC firewall is
+tested at the certified floor and ceiling. Check the combined requirements
+when installing alongside CrewAI or another framework.
 
 The firewall accepts plain JSON-RPC dictionaries and does not need external MCP
 types at runtime. Applications should still retain their transport's own MCP
