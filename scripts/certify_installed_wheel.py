@@ -15,12 +15,21 @@ from pathlib import Path
 
 def verify_wheel_source(wheel, root):
     """A matching version label is insufficient when package files drift."""
+    package_root = root / 'agenticdome_sdk'
+    config = tomllib.loads((root / 'pyproject.toml').read_text(encoding='utf-8'))
+    package_data = config.get('tool', {}).get('setuptools', {}).get('package-data', {})
+    source_paths = set(package_root.rglob('*.py'))
+    for pattern in package_data.get('*', []) + package_data.get(package_root.name, []):
+        source_paths.update(package_root.glob(pattern))
+    source = {path.relative_to(root).as_posix() for path in source_paths
+              if path.is_file() and '__pycache__' not in path.relative_to(package_root).parts}
+
     with zipfile.ZipFile(wheel) as archive:
         packaged = {name for name in archive.namelist() if name.startswith('agenticdome_sdk/') and not name.endswith('/')}
-        source = {path.relative_to(root).as_posix() for path in (root / 'agenticdome_sdk').rglob('*')
-                  if path.is_file() and '__pycache__' not in path.parts and path.suffix in ('.py', '.json', '.cjs')}
         if packaged != source:
-            raise ValueError('Wheel package file list differs from the release source; rebuild the wheel')
+            raise ValueError('Wheel package file list differs from the release source; rebuild the wheel. '
+                             f'Missing from wheel: {sorted(source - packaged)}. '
+                             f'Unexpected in wheel: {sorted(packaged - source)}.')
         for name in packaged:
             if archive.read(name) != (root / name).read_bytes():
                 raise ValueError(f'Wheel differs from release source at {name}; rebuild the wheel')

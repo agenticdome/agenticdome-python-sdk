@@ -1842,7 +1842,7 @@ def test_packaged_ci_templates_comment_only_from_verified_review_summary():
 
 def test_coding_assistant_docs_match_packaged_ci_template_contract():
     docs = (
-        Path(coding_assistant.__file__).resolve().parents[1]
+        Path(__file__).resolve().parents[1]
         / "docs"
         / "coding-assistant-integration.md"
     ).read_text(encoding="utf-8")

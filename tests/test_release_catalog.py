@@ -93,23 +93,36 @@ def test_registry_success_uses_the_exact_official_package_metadata(monkeypatch):
     assert set(calls) == {url for _, url in release_catalog.REGISTRIES.values()}
 
 
-@pytest.mark.parametrize("change", ["changed", "missing", "added"])
+@pytest.mark.parametrize("change", ["changed", "missing", "added", "changed_template", "unexpected_data"])
 def test_matching_version_cannot_hide_wheel_source_drift(tmp_path, change):
     certification_spec = importlib.util.spec_from_file_location("certify_installed_wheel", SCRIPT.with_name("certify_installed_wheel.py"))
     certification = importlib.util.module_from_spec(certification_spec)
     certification_spec.loader.exec_module(certification)
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.setuptools.package-data]\nagenticdome_sdk = ["ci_templates/*.yml"]\n', encoding="utf-8"
+    )
     package = tmp_path / "agenticdome_sdk"
-    package.mkdir()
+    templates = package / "ci_templates"
+    templates.mkdir(parents=True)
+    template = templates / "integration.yml"
+    template.write_text("name: SDK integration\n", encoding="utf-8")
+    (package / "local.yml").write_text("name: Local configuration\n", encoding="utf-8")
     (package / "client.py").write_text("original = True\n")
     wheel = tmp_path / "sdk.whl"
     with zipfile.ZipFile(wheel, "w") as archive:
         archive.writestr("agenticdome_sdk/client.py", "original = True\n")
+        archive.write(template, "agenticdome_sdk/ci_templates/integration.yml")
     certification.verify_wheel_source(wheel, tmp_path)
     if change == "changed":
         (package / "client.py").write_text("original = False\n")
     elif change == "missing":
         (package / "client.py").unlink()
-    else:
+    elif change == "added":
         (package / "new_hook.py").write_text("added = True\n")
+    elif change == "changed_template":
+        template.write_text("name: Modified integration\n", encoding="utf-8")
+    else:
+        with zipfile.ZipFile(wheel, "a") as archive:
+            archive.write(package / "local.yml", "agenticdome_sdk/local.yml")
     with pytest.raises(ValueError, match="rebuild the wheel"):
         certification.verify_wheel_source(wheel, tmp_path)
