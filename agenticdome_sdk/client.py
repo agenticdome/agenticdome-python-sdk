@@ -16,11 +16,44 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from .identity import enrich_policy_context
-from ._mode import LOCAL_SIM_MODE, resolve_mode
+from ._mode import LOCAL_SIM_MODE, managed_workload_credentials_available, resolve_mode
+from .federation import (
+    FederatedIdentity,
+    azure_managed_identity_token_from_env,
+    gcp_compute_engine_token,
+    projected_token,
+)
 from .simulation import LocalSimulationEngine
 
 
 logger = logging.getLogger("agenticdome.client")
+
+
+def _env_or_file_configured(name: str) -> bool:
+    return bool(os.getenv(name, "").strip() or os.getenv(name + "_FILE", "").strip())
+
+
+def _managed_workload_identity_configured() -> bool:
+    if _env_or_file_configured("AGENTICDOME_AGENT_TOKEN"):
+        return True
+    if os.getenv("AGENTICDOME_WORKLOAD_TOKEN_FILE", "").strip():
+        return True
+    if os.getenv("AGENTICDOME_IDENTITY_PROVIDER", "").strip().lower() == "aws-iam-role" and (
+        os.getenv("AGENTICDOME_AWS_REGION", "")
+        or os.getenv("AWS_REGION", "")
+        or os.getenv("AWS_DEFAULT_REGION", "")
+    ).strip():
+        return True
+    return bool(
+        (
+            _env_or_file_configured("AGENTICDOME_IDENTITY_DEPLOYMENT")
+            or _env_or_file_configured("AGENTICDOME_RUNTIME_GRID_DEPLOYMENT_UUID")
+        )
+        and (
+            _env_or_file_configured("AGENTICDOME_AGENT_CREDENTIAL")
+            or _env_or_file_configured("AGENTICDOME_WORKLOAD_TOKEN")
+        )
+    )
 
 
 def _sdk_version() -> str:
@@ -30,6 +63,64 @@ def _sdk_version() -> str:
         # A source checkout is not an installed distribution. Do not embed a
         # version literal here: it inevitably drifts from pyproject.toml.
         return "source"
+
+
+def _env_value(name: str) -> str:
+    return os.getenv(name, "").strip()
+
+
+def _workload_federation_from_env(api_base: str, tenant_id: str) -> Optional[FederatedIdentity]:
+    deployment = _env_value("AGENTICDOME_IDENTITY_DEPLOYMENT") or _env_value("AGENTICDOME_RUNTIME_GRID_DEPLOYMENT_UUID")
+    if not deployment:
+        return None
+    agent_id = _env_value("AGENTICDOME_AGENT_ID")
+    provider = _env_value("AGENTICDOME_IDENTITY_PROVIDER").lower()
+    if provider == "aws-iam-role":
+        region = _env_value("AGENTICDOME_AWS_REGION") or _env_value("AWS_REGION") or _env_value("AWS_DEFAULT_REGION")
+        if not region:
+            return None
+        return FederatedIdentity(
+            api_base=api_base,
+            tenant_id=tenant_id,
+            deployment_id=deployment,
+            agent_id=agent_id or "application",
+            framework=_env_value("AGENTICDOME_AGENT_FRAMEWORK") or "lambda",
+            aws_region=region,
+        ).start()
+    if provider == "gcp-compute-engine":
+        audience = _env_value("AGENTICDOME_WORKLOAD_IDENTITY_AUDIENCE")
+        if not audience or not agent_id:
+            return None
+        return FederatedIdentity(
+            api_base=api_base,
+            tenant_id=tenant_id,
+            deployment_id=deployment,
+            agent_id=agent_id,
+            framework=_env_value("AGENTICDOME_AGENT_FRAMEWORK") or "cloud-run",
+            proof=gcp_compute_engine_token(audience),
+        ).start()
+    if provider == "azure-managed-identity":
+        if not _env_value("AGENTICDOME_AZURE_RESOURCE") or not agent_id:
+            return None
+        return FederatedIdentity(
+            api_base=api_base,
+            tenant_id=tenant_id,
+            deployment_id=deployment,
+            agent_id=agent_id,
+            framework=_env_value("AGENTICDOME_AGENT_FRAMEWORK") or "azure-functions",
+            proof=azure_managed_identity_token_from_env(),
+        ).start()
+    token_file = _env_value("AGENTICDOME_WORKLOAD_TOKEN_FILE")
+    if not token_file or not agent_id:
+        return None
+    return FederatedIdentity(
+        api_base=api_base,
+        tenant_id=tenant_id,
+        deployment_id=deployment,
+        agent_id=agent_id,
+        framework=_env_value("AGENTICDOME_AGENT_FRAMEWORK") or provider or "application",
+        proof=projected_token(token_file),
+    ).start()
 
 
 class AgenticDomeError(Exception):
@@ -118,12 +209,70 @@ class AgenticDomeClient:
         execution_broker_mode: Optional[str] = None,
         mode: Optional[str] = None,
         ownership_guard=None,
+        federated_identity: Optional[FederatedIdentity] = None,
     ):
         self.ownership_guard = ownership_guard
         self._managed_token_lock=None
         self._managed_token_cache={}
         self.mode = resolve_mode(mode)
         self.is_simulation = self.mode == LOCAL_SIM_MODE
+        configured_api_base = api_base or os.getenv("AGENTICDOME_API_BASE", "")
+        configured_tenant_id = str(tenant_id) if tenant_id is not None else os.getenv("AGENTICDOME_TENANT_ID", "")
+        configured_api_key = api_key if api_key is not None else os.getenv("AGENTICDOME_API_KEY", "")
+        configured_bearer_token = bearer_token or os.getenv("AGENTICDOME_BEARER_TOKEN")
+        configured_service_token = service_token or os.getenv("AGENTICDOME_SERVICE_TOKEN") or os.getenv("SERVICE_SECRET")
+        auto_federated_identity = False
+        explicit_argument_credential_configured = any(
+            str(value or "").strip()
+            for value in (
+                api_key,
+                bearer_token,
+                service_token,
+            )
+        )
+        explicit_credential_configured = any(
+            str(value or "").strip()
+            for value in (
+                configured_api_key,
+                configured_bearer_token,
+                configured_service_token,
+            )
+        )
+        if federated_identity is None and not self.is_simulation:
+            if FederatedIdentity.env_configured():
+                if explicit_credential_configured:
+                    raise ValueError("Workload identity cannot be combined with API key, bearer, or service credentials")
+                if _env_value("AGENTICDOME_WORKLOAD_IDENTITY_PROVIDER"):
+                    federated_identity = FederatedIdentity.from_env()
+                    auto_federated_identity = True
+                else:
+                    federated_identity = _workload_federation_from_env(
+                        str(configured_api_base).strip().rstrip("/"),
+                        str(configured_tenant_id).strip(),
+                    )
+            elif (
+                not explicit_credential_configured
+                and str(configured_api_base or "").strip()
+                and str(configured_tenant_id or "").strip()
+                and (
+                    _managed_workload_identity_configured()
+                    or bool(_env_value("AGENTICDOME_WORKLOAD_TOKEN_FILE"))
+                    or bool(_env_value("AGENTICDOME_IDENTITY_PROVIDER"))
+                )
+            ):
+                federated_identity = _workload_federation_from_env(
+                    str(configured_api_base).strip().rstrip("/"),
+                    str(configured_tenant_id).strip(),
+                )
+        elif federated_identity is not None and explicit_argument_credential_configured:
+            raise ValueError("Workload identity cannot be combined with API key, bearer, or service credentials")
+        self._federated_identity = federated_identity
+        if federated_identity is not None and (
+            self.is_simulation or api_key or bearer_token or service_token
+            or api_base and api_base.rstrip("/") != federated_identity.api_base
+            or tenant_id is not None and str(tenant_id) != federated_identity.tenant_id
+        ):
+            raise ValueError("Workload identity requires the bound tenant and runtime without another explicit credential")
         if self.is_simulation:
             self.api_base = "local-sim://agenticdome"
             self.api_key = "local-sim-no-credential"
@@ -133,28 +282,30 @@ class AgenticDomeClient:
                 "AgenticDome LOCAL SIMULATION active: no tenant policy, network enforcement, "
                 "signed decision, telemetry, or runtime assurance is being used."
             )
+        elif federated_identity is not None:
+            self.api_base = federated_identity.api_base
+            self.api_key = None
+            self.tenant_id = federated_identity.tenant_id
+            self._simulation = None
         else:
             self.api_base = self._require_nonempty(
                 "api_base",
-                api_base or os.getenv("AGENTICDOME_API_BASE", ""),
+                configured_api_base,
             ).rstrip("/")
-            self.api_key = self._require_nonempty(
-                "api_key",
-                api_key or os.getenv("AGENTICDOME_API_KEY", ""),
-            )
             self.tenant_id = self._require_nonempty(
                 "tenant_id",
-                str(tenant_id) if tenant_id is not None else os.getenv("AGENTICDOME_TENANT_ID", ""),
+                configured_tenant_id,
             )
+            if str(configured_api_key or "").strip() or not managed_workload_credentials_available(self.api_base, self.tenant_id):
+                self.api_key = self._require_nonempty("api_key", configured_api_key)
+            else:
+                self.api_key = ""
             self._simulation = None
         self.bearer_token = (
-            bearer_token
-            or os.getenv("AGENTICDOME_BEARER_TOKEN")
+            configured_bearer_token
         )
         self.service_token = (
-            service_token
-            or os.getenv("AGENTICDOME_SERVICE_TOKEN")
-            or os.getenv("SERVICE_SECRET")
+            configured_service_token
         )
         self.timeout = timeout
         self.connect_timeout = self._positive_float(
@@ -182,6 +333,8 @@ class AgenticDomeClient:
             )
 
         self.session = requests.Session()
+        if federated_identity is not None:
+            self.session.trust_env = False
         retry = Retry(
             total=max_retries,
             read=max_retries,
@@ -198,6 +351,8 @@ class AgenticDomeClient:
         )
         self.session.mount("http://", adapter)
         self.session.mount("https://", adapter)
+        if auto_federated_identity:
+            self._federated_identity.start()
 
     # ------------------------------------------------------------------
     # Core HTTP helpers
@@ -222,7 +377,7 @@ class AgenticDomeClient:
 
         if use_bearer and self.bearer_token:
             headers["Authorization"] = f"Bearer {self.bearer_token}"
-        else:
+        elif self.api_key:
             headers["X-API-Key"] = self.api_key
 
         if extra_headers:
@@ -266,6 +421,8 @@ class AgenticDomeClient:
     @contextmanager
     def identity_context(self,*,user_token: Optional[str]=None,delegation_token: Optional[str]=None,task_id: Optional[str]=None):
         """Bind one request/task identity to existing hooks without sharing it across tasks."""
+        if self._federated_identity is not None and any(value is not None for value in (user_token, delegation_token, task_id)):
+            raise AgenticDomeError("Workload identity does not support delegated identity context")
         if user_token and delegation_token:raise ValueError('Use a user token or a delegation token, not both')
         if delegation_token and not task_id:raise ValueError('A delegation token requires its task ID')
         contexts=dict(_CALL_IDENTITIES.get() or {});headers=dict(contexts.get(id(self),{}))
@@ -301,7 +458,7 @@ class AgenticDomeClient:
             raise ValueError(f"'{name}' is required and cannot be blank")
         return s
 
-    def _managed_headers(self,path,json_body,headers):
+    def _managed_headers(self,path,json_body,headers,*,allow_redirects=None):
         """Fail closed on old runtimes; reuse a short-lived token across existing hooks."""
         if not path.startswith(('/tools/','/a2a','/mcp')):
             return headers
@@ -325,10 +482,16 @@ class AgenticDomeClient:
             cached=self._managed_token_cache.get(cache_key)
             if not cached or cached[1]<=time.time()+30:
                 clean={k:v for k,v in headers.items() if k.lower() not in {'x-agenticdome-user-token','x-agenticdome-delegation-token','x-agenticdome-task-id'}}
-                endpoint='/identity/v1/introspect' if explicit else '/identity/v1/enrol'
+                workload_proof = bool(headers.get("X-AgenticDome-Workload-Token")) and not headers.get("X-AgenticDome-Agent-Credential")
+                endpoint = (
+                    "/identity/v1/introspect" if explicit
+                    else "/identity/v1/workload" if workload_proof
+                    else "/identity/v1/enrol"
+                )
                 payload={'token':explicit} if explicit else {'agent_id':native,'framework':framework}
-                result=self.session.request(method='POST',url=self.api_base+endpoint,headers=clean,json=payload,timeout=self._timeout_tuple(None))
-                if not result.ok:
+                redirect_options = {} if allow_redirects is None else {"allow_redirects": allow_redirects}
+                result=self.session.request(method='POST',url=self.api_base+endpoint,headers=clean,json=payload,timeout=self._timeout_tuple(None),**redirect_options)
+                if not result.ok or (allow_redirects is False and 300 <= result.status_code < 400):
                     raise AgenticDomeHTTPError(result.status_code,'Managed identity could not be verified. Check deployment approval and update the assigned sidecar.',result.text)
                 issued=result.json()
                 if explicit:
@@ -336,6 +499,11 @@ class AgenticDomeClient:
                         raise AgenticDomeError('Managed agent token is not active')
                     token=explicit;expires=float(issued.get('exp',0))
                 else:
+                    if workload_proof and (
+                        issued.get("token_type") != "Bearer"
+                        or issued.get("deployment_id") != headers.get("X-AgenticDome-Deployment")
+                    ):
+                        raise AgenticDomeError('Runtime returned an invalid workload identity response')
                     token=issued.get('access_token');expires=time.time()+min(float(issued.get('expires_in',0)),3600)
                 if not isinstance(token,str) or not token or not time.time()<expires<=time.time()+3601:
                     raise AgenticDomeError('Runtime returned an invalid managed identity response')
@@ -544,21 +712,33 @@ class AgenticDomeClient:
         timeout: Optional[Union[int, float, Tuple[float, float]]] = None,
         allow_redirects: Optional[bool] = None,
     ) -> Dict[str, Any]:
+        if os.environ.get("AGENTICDOME_ACTION_PROOF_FILE"):
+            try:
+                from .action_path_proof import clear_client_transport_marker
+
+                clear_client_transport_marker()
+            except Exception:
+                pass
         if self.is_simulation:
             return self._simulation.request(method, path, json_body)
 
         url = f"{self.api_base}{path}"
-        headers = self._headers(
-            tenant_id=tenant_id,
-            use_bearer=use_bearer,
-            extra_headers=extra_headers,
-        )
-        # Gateway guards already verify direct deployment/workload proofs. A
-        # short-lived Docker hook must not mint a token in an extra HTTP exchange
-        # on every call. Existing SDK endpoints keep their token lifecycle.
-        if path not in {"/gateway/v1/guard","/gateway/v1/guard/ready"}:
-            headers=self._managed_headers(path,json_body,headers)
-
+        federation = self._federated_identity
+        if federation is not None:
+            if path != "/tools/guardrail/validate" or method.upper() != "POST" or use_bearer or extra_headers:
+                raise AgenticDomeError("Workload identity is available for SDK guardrail validation")
+            if tenant_id is not None and str(tenant_id) != federation.tenant_id:
+                raise AgenticDomeError("Workload identity is bound to a different tenant")
+            headers = {
+                "User-Agent": self.user_agent, "Accept": "application/json", "Content-Type": "application/json",
+                "X-Tenant-Id": federation.tenant_id, "X-AgenticDome-Agent-Token": federation.token(),
+            }
+            allow_redirects = False
+        else:
+            headers = self._headers(tenant_id=tenant_id, use_bearer=use_bearer, extra_headers=extra_headers)
+            # Gateway guards already verify direct workload proofs.
+            if path not in {"/gateway/v1/guard", "/gateway/v1/guard/ready"}:
+                headers = self._managed_headers(path, json_body, headers, allow_redirects=allow_redirects)
         request_options = {} if allow_redirects is None else {"allow_redirects": allow_redirects}
         response = self.session.request(
             method=method.upper(),
@@ -583,9 +763,22 @@ class AgenticDomeClient:
             return {}
 
         try:
-            return response.json()
+            payload = response.json()
         except Exception as exc:
             raise AgenticDomeError(f"Failed to decode JSON response from {url}: {exc}") from exc
+        if path == "/tools/guardrail/validate" and os.environ.get("AGENTICDOME_ACTION_PROOF_FILE"):
+            try:
+                from .action_path_proof import mark_client_transport
+
+                mark_client_transport(
+                    client=self,
+                    method=method,
+                    path=path,
+                    request_body=json_body,
+                )
+            except Exception:
+                pass
+        return payload
 
     def _protected_request(
         self,
@@ -796,6 +989,11 @@ class AgenticDomeClient:
         Delegation rule:
           - source_agent_id requires source_platform
         """
+        if self._federated_identity is not None:
+            identity = self._federated_identity
+            if agent_id != identity.agent_id or platform is not None and platform != identity.framework:
+                raise AgenticDomeError("The requested agent and framework must match the workload identity")
+            platform = identity.framework
         tool_version, tool_digest = self._resolve_tool_provenance(
             tool_name=tool_name,
             tool_version=tool_version,
@@ -974,29 +1172,45 @@ class AgenticDomeClient:
         path = "/tools/execution/authorize" if broker_enabled else "/tools/guardrail/validate"
         if broker_enabled and resolved_broker_mode == "policy" and execution_broker is not True:
             path = "/tools/execution/resolve"
-        response = self._request("POST", path, json_body=payload, tenant_id=tenant_id)
-        if str(response.get("verdict") or "").upper() == "APPROVAL_REQUIRED":
-            raise ApprovalRequired(response, payload)
-        if broker_enabled:
-            if path == "/tools/execution/resolve":
-                contract = response.get("execution_broker_policy") or {}
-                if contract.get("schema") != "agenticdome.execution-broker-policy.v1" or contract.get("mode") not in {"off", "monitor", "enforce"}:
-                    raise AgenticDomeError("Assigned sidecar did not return a valid Execution Broker policy contract")
-                resolved_broker_mode = contract["mode"]
-            broker = response.get("broker") if isinstance(response.get("broker"), dict) else {}
-            verified = bool(broker.get("verified")) and bool(broker.get("token_consumed"))
-            must_enforce = resolved_broker_mode == "enforce" or execution_broker is True
-            if must_enforce and (self.is_simulation or not verified):
-                raise AgenticDomeError(
-                    "AgenticDome execution broker did not return a verified, atomically consumed decision"
-                )
+        proof_token = None
         if tool_name and os.environ.get("AGENTICDOME_ACTION_PROOF_FILE"):
-            from .action_path_proof import record_policy_decision
-            record_policy_decision(
-                tool_name=tool_name, platform=platform, direction=normalized_direction,
-                response=response, live=not self.is_simulation,
-            )
-        return response
+            from .action_path_proof import begin_guardrail_invocation
+
+            proof_token = begin_guardrail_invocation(self)
+        try:
+            response = self._request("POST", path, json_body=payload, tenant_id=tenant_id)
+            if str(response.get("verdict") or "").upper() == "APPROVAL_REQUIRED":
+                raise ApprovalRequired(response, payload)
+            if broker_enabled:
+                if path == "/tools/execution/resolve":
+                    contract = response.get("execution_broker_policy") or {}
+                    if contract.get("schema") != "agenticdome.execution-broker-policy.v1" or contract.get("mode") not in {"off", "monitor", "enforce"}:
+                        raise AgenticDomeError("Assigned sidecar did not return a valid Execution Broker policy contract")
+                    resolved_broker_mode = contract["mode"]
+                broker = response.get("broker") if isinstance(response.get("broker"), dict) else {}
+                verified = bool(broker.get("verified")) and bool(broker.get("token_consumed"))
+                must_enforce = resolved_broker_mode == "enforce" or execution_broker is True
+                if must_enforce and (self.is_simulation or not verified):
+                    raise AgenticDomeError(
+                        "AgenticDome execution broker did not return a verified, atomically consumed decision"
+                    )
+            if tool_name and os.environ.get("AGENTICDOME_ACTION_PROOF_FILE"):
+                from .action_path_proof import record_policy_decision
+                record_policy_decision(
+                    tool_name=tool_name, platform=platform, direction=normalized_direction,
+                    response=response, live=not self.is_simulation,
+                    policy_context=payload.get("policy_context"),
+                    tenant_id=self._effective_tenant_id(tenant_id),
+                    client_method="AgenticDomeClient.guardrail_validate",
+                    request_path=path,
+                    request_body=payload,
+                )
+            return response
+        finally:
+            if proof_token is not None:
+                from .action_path_proof import end_guardrail_invocation
+
+                end_guardrail_invocation(proof_token)
 
     def resume_approved_action(self, pending: ApprovalRequired, executor, *, with_authorization=False):
         """Revalidate and consume one exact-action grant before invoking executor(args).
@@ -1175,6 +1389,13 @@ class AgenticDomeClient:
             }
         )
 
+        if merged_policy_context.get("sdk_surface") in {"input", "output", "model_call", "tool_result", "handoff", "retrieval"}:
+            from .auto import _surface_policy_configured
+
+            if _surface_policy_configured():
+                # The legacy mesh endpoint does not attach deployment identity.
+                return self._request("POST", "/tools/guardrail/validate", json_body=payload,
+                                     tenant_id=tenant_id, allow_redirects=False)
         return self._request("POST", "/mesh/validate", json_body=payload, tenant_id=tenant_id)
 
     def inspect_content(
@@ -1714,6 +1935,7 @@ class AgenticDomeClient:
         *,
         text: str,
         agent_id: str,
+        session_id: Optional[str] = None,
         platform: Optional[str] = None,
         source_platform: Optional[str] = None,
         tool_platform: Optional[str] = None,
@@ -1738,6 +1960,7 @@ class AgenticDomeClient:
         block_on_sensitive_output: Optional[bool] = None,
         trusted_destination_domains: Optional[List[str]] = None,
         allowed_destination_domains: Optional[List[str]] = None,
+        workload_uuid: Optional[str] = None,
         tenant_id: Optional[Union[str, int]] = None,
         request_id: Union[str, int] = "1",
     ) -> Dict[str, Any]:
@@ -1809,6 +2032,7 @@ class AgenticDomeClient:
                 "direction": normalized_direction,
                 "text": text,
                 "agent_id": agent_id,
+                "session_id": session_id,
                 "platform": platform,
                 "source_platform": source_platform,
                 "tool_platform": tool_platform,
@@ -1832,6 +2056,7 @@ class AgenticDomeClient:
                 "block_on_sensitive_output": block_on_sensitive_output,
                 "trusted_destination_domains": trusted_destination_domains,
                 "allowed_destination_domains": allowed_destination_domains,
+                "workload_uuid": workload_uuid,
             }
         )
 
@@ -1855,6 +2080,7 @@ class AgenticDomeClient:
                 tool_digest=tool_digest,
                 policy_context=policy_context,
                 direction=direction,
+                session_id=session_id,
                 source_agent_id=source_agent_id,
                 user_id=user_id,
                 reasoning_trace=reasoning_trace,
@@ -1871,6 +2097,7 @@ class AgenticDomeClient:
                 trusted_destination_domains=trusted_destination_domains,
                 allowed_destination_domains=allowed_destination_domains,
                 tenant_id=tenant_id,
+                workload_uuid=workload_uuid,
             )
 
         return self.mcp_tool_call(

@@ -14,7 +14,7 @@ import uuid
 import re
 from collections import defaultdict, deque
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from inspect import isawaitable
 from threading import Lock
@@ -25,6 +25,29 @@ from ._mode import credentials_or_local_sim
 from .lifecycle import VerifiedActionReporter
 
 _lifecycle_decision: ContextVar[Optional[Dict[str, Any]]] = ContextVar("agenticdome_mcp_lifecycle_decision", default=None)
+
+
+@dataclass
+class _ManualToolCall:
+    name: str
+    arguments: Dict[str, Any]
+    authorized: bool = True
+    reviews_result: bool = False
+    session_id: Optional[str] = None
+    host_id: Optional[str] = None
+    _admission: Deque[bool] = field(default_factory=lambda: deque([True]), init=False, repr=False)
+
+    def consume(self, name: str, arguments: Dict[str, Any]) -> bool:
+        if name != self.name or arguments != self.arguments:
+            return False
+        try:
+            return self._admission.pop()
+        except IndexError:
+            return False
+
+
+_manual_tool_call: ContextVar[Optional[_ManualToolCall]] = ContextVar("agenticdome_manual_mcp_tool_call", default=None)
+_native_client_attached = False
 
 try:
     from .exceptions import AgenticDomeHTTPError
@@ -916,6 +939,9 @@ class AgenticDomeMCPHostFirewall:
     ) -> Dict[str, Any]:
         session_id = self._session_id(context)
         host_id = self._host_id(context)
+        evidence = _lifecycle_decision.get()
+        if evidence is not None and request_purpose == "mcp_tool_execution":
+            evidence.update(session_id=session_id, host_id=host_id)
         clean_args = self._strip_internal_args(operation_args)
         effective_tool_platform = tool_platform or self._tool_platform(context, clean_args)
         self._enforce_arg_size(tool_name=operation_name, tool_args=clean_args)
@@ -929,6 +955,7 @@ class AgenticDomeMCPHostFirewall:
         common_kwargs = {
             "text": self._bounded_request_text(text),
             "agent_id": host_id,
+            "session_id": session_id,
             "platform": self.config.platform,
             "source_platform": self.config.platform,
             "tool_platform": effective_tool_platform,
@@ -936,9 +963,13 @@ class AgenticDomeMCPHostFirewall:
             "tool_args": clean_args,
             "policy_context": policy_context,
             "direction": "outbound",
+            "workload_uuid": context.get("workload_uuid"),
         }
-        call = getattr(self.client, "mcp_guardrail_validate", None)
-        if callable(call):
+        if policy_context.get("agenticdome_canary") is True:
+            call = self.client.guardrail_validate
+        else:
+            call = getattr(self.client, "mcp_guardrail_validate", None)
+        if callable(call) and getattr(call, "__name__", "") == "mcp_guardrail_validate":
             common_kwargs["request_id"] = str(context.get("jsonrpc_request_id") or "1")
         else:
             call = self.client.guardrail_validate
@@ -1027,31 +1058,44 @@ class AgenticDomeMCPHostFirewall:
     # Output sanitization and filtering
     # ------------------------------------------------------------------
 
+    def _request_output_review(self, text, context, request_purpose, session_id, host_id):
+        return self.client.mesh_validate(
+            agent_id=host_id,
+            session_id=session_id,
+            direction="output",
+            text=text,
+            platform=self.config.platform,
+            redact_pii=self.config.redact_pii,
+            redact_secrets=self.config.redact_secrets,
+            block_on_sensitive_output=self.config.block_on_sensitive_output,
+            policy_context=self._policy_context(
+                context=context,
+                session_id=session_id,
+                request_purpose=request_purpose,
+                extra={
+                    "redact_pii": self.config.redact_pii,
+                    "redact_secrets": self.config.redact_secrets,
+                    "block_on_sensitive_output": self.config.block_on_sensitive_output,
+                },
+            ),
+        )
+
+    def observe_mcp_result(self, *, tool_output: Dict[str, Any], context: Dict[str, Any]) -> None:
+        """Submit a result snapshot from the observation worker and verify receipt of a verdict."""
+        text = self._bounded_output_text(json.dumps(tool_output, ensure_ascii=False), context)
+        response = self._request_output_review(
+            text, context, "mcp_tool_output_sanitization", self._session_id(context), self._host_id(context),
+        )
+        if self._verdict(response) not in {"ALLOWED", "BLOCKED", "REDACTED"}:
+            raise MCPFirewallError("MCP observation returned no usable policy verdict")
+
     async def sanitize_text(self, *, text: str, context: Dict[str, Any], request_purpose: str = "mcp_output_sanitization") -> str:
         session_id = self._session_id(context)
         host_id = self._host_id(context)
         bounded_text = self._bounded_output_text(text, context)
         try:
             response = await self._to_thread(
-                self.client.mesh_validate,
-                agent_id=host_id,
-                session_id=session_id,
-                direction="output",
-                text=bounded_text,
-                platform=self.config.platform,
-                redact_pii=self.config.redact_pii,
-                redact_secrets=self.config.redact_secrets,
-                block_on_sensitive_output=self.config.block_on_sensitive_output,
-                policy_context=self._policy_context(
-                    context=context,
-                    session_id=session_id,
-                    request_purpose=request_purpose,
-                    extra={
-                        "redact_pii": self.config.redact_pii,
-                        "redact_secrets": self.config.redact_secrets,
-                        "block_on_sensitive_output": self.config.block_on_sensitive_output,
-                    },
-                ),
+                self._request_output_review, bounded_text, context, request_purpose, session_id, host_id,
             )
 
             env = self._extract_result(response)
@@ -1540,11 +1584,26 @@ class AgenticDomeMCPHostFirewall:
         self.lifecycle_reporter.phase(lifecycle, "admitted", "admitted")
         self.lifecycle_reporter.phase(lifecycle, "attempted", "attempted")
 
+        manual_token = None
+        if _native_client_attached:
+            authorized = (
+                decision_evidence.get("verdict") in {"ALLOWED", "REDACTED"}
+                and decision_evidence.get("reason") != "fail-open"
+            )
+            manual_call = _ManualToolCall(
+                tool_name, copy.deepcopy(admitted_arguments), authorized=authorized,
+                reviews_result=self.config.sanitize_tool_output,
+                session_id=decision_evidence.get("session_id"), host_id=decision_evidence.get("host_id"),
+            ) if method == "tools/call" and (authorized or self.config.sanitize_tool_output) else None
+            manual_token = _manual_tool_call.set(manual_call)
         try:
             response = await self._invoke_forwarder(forward_to_third_party, gated)
         except Exception:
             self.lifecycle_reporter.outcome(lifecycle, "failed")
             raise
+        finally:
+            if manual_token is not None:
+                _manual_tool_call.reset(manual_token)
         if self.config.sanitize_streaming_output and hasattr(response, "__aiter__"):
             self.lifecycle_reporter.outcome(lifecycle, "accepted")
             return self.sanitize_streaming_response(chunks=response, context=local_context)

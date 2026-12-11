@@ -1,9 +1,11 @@
 # AgenticDome Python framework integration guides
 
 Choose the runtime that owns your agent, graph, tool or gateway boundary. Each
-guide uses the same production contract: configure the SDK, attach it in code,
-authorize immediately before local execution, review returned content, and
-prove both an allowed and blocked path.
+guide uses the same production contract: install the matching SDK extra, use
+browser-approved workload login or workload federation, start with
+`agenticdome run -- <your existing command>`, review the startup hook report,
+and then prove both an allowed and blocked real path. Manual adapter code below
+is the reviewed fallback when automatic hooks do not own the boundary.
 
 | Integration | Guide | Primary protected boundary |
 | --- | --- | --- |
@@ -23,18 +25,25 @@ prove both an allowed and blocked path.
 | MCP host / gateway | [MCP](../mcp-integration.md) | JSON-RPC forwarding and returned content |
 | Custom Python | [Custom Python](custom-python.md) | Application-owned prompt/tool/output boundary |
 
-## Shared five-step path
+## Shared keyless-first path
 
 1. Install the matching package extra.
 2. Run `AGENTICDOME_MODE=local_sim` with one allowed and one blocked fixed
    scenario to understand the SDK decision flow. This deterministic offline
    demo does not import or execute the selected framework and is not runtime
    assurance evidence.
-3. Obtain the assigned runtime sidecar URL, Runtime/SDK key and tenant ID.
-4. Attach the adapter in the application construction path and remove raw
-   execution routes that bypass it.
-5. Prove safe, blocked, redacted and sidecar-unavailable behavior before
-   production, then run SDK Assurance and Performance Smoke.
+3. Use browser-approved workload login or an approved federation rule:
+   `agenticdome login --scope workload:login --workload <workload-uuid>`.
+4. Start the workload through `agenticdome run -- <your existing command>` and
+   review the startup hook report. Plain custom Python tools still need the
+   reviewed decorator or a Gateway route.
+5. Prove safe, blocked, redacted and sidecar-unavailable behavior on the real
+   framework path before production, then run SDK Assurance and Performance
+   Smoke.
+
+Runtime/SDK API keys remain a legacy fallback for clients that cannot use
+browser-approved login or workload federation. A copied key is credential evidence
+only; it does not prove attachment, runtime decisions or enforcement.
 
 For managed service, AgenticDome assigns the runtime in the customer's selected
 supported geographic region, subject to availability. Under a Sovereign

@@ -5,6 +5,9 @@ import types
 from dataclasses import replace
 from types import SimpleNamespace
 
+import pytest
+import requests
+
 
 def install_crewai_hook_stubs():
     crewai = types.ModuleType("crewai")
@@ -82,6 +85,41 @@ def test_before_tool_call_blocks_when_policy_blocks_direct_tool():
     ctx = SimpleNamespace(session_id="s1", agent_id="agent-a", tool_name="danger", tool_input={})
 
     assert module.agenticdome_before_tool_call(ctx) is False
+
+
+def test_before_tool_call_rewrites_the_native_tool_input_in_place():
+    module = load_module()
+    module.CLIENT.guardrail_response = {"verdict": "REDACTED", "sanitized_tool_args": {}}
+    native_args = {"note_id": "fixture"}
+    ctx = SimpleNamespace(session_id="s1", agent_id="agent-a", tool_name="read_note", tool_input=native_args)
+
+    assert module.agenticdome_before_tool_call(ctx) is True
+    assert ctx.tool_input is native_args
+    assert native_args == {}
+
+
+@pytest.mark.parametrize("decision", [{"verdict": "BLOCKED"}, {"verdict": "APPROVAL_REQUIRED"}, {}, {"verdict": "REDACTED"}])
+def test_before_tool_call_fail_open_still_requires_explicit_runtime_admission(decision):
+    module = load_module()
+    module.CONFIG = replace(module.CONFIG, fail_closed=False)
+    module.CLIENT.guardrail_response = decision
+    ctx = SimpleNamespace(session_id="s1", agent_id="agent-a", tool_name="read_note", tool_input={})
+
+    assert module.agenticdome_before_tool_call(ctx) is False
+
+
+@pytest.mark.parametrize("fail_closed", [False, True])
+def test_before_tool_call_respects_fail_mode_for_an_unreachable_runtime(monkeypatch, fail_closed):
+    module = load_module()
+    module.CONFIG = replace(module.CONFIG, fail_closed=fail_closed, retry_attempts=1)
+
+    def unavailable(**kwargs):
+        raise requests.ConnectionError("fixture runtime unavailable")
+
+    monkeypatch.setattr(module.CLIENT, "guardrail_validate", unavailable)
+    ctx = SimpleNamespace(session_id="s1", agent_id="agent-a", tool_name="read_note", tool_input={})
+
+    assert module.agenticdome_before_tool_call(ctx) is not fail_closed
 
 
 def test_handoff_authorization_injects_decision_token_into_nested_args():
@@ -234,6 +272,24 @@ def test_class_facade_attach_unregister_and_secure_tool():
 
     result = lookup(SimpleNamespace(session_id="s1", agent_id="agent-a"), query="unsafe")
     assert result == {"query": "safe"}
+
+
+def test_secure_tool_executes_only_admitted_arguments():
+    module = load_module()
+    fw = module.AgenticDomeCrewAIFirewall(config=module.CONFIG, client=module.CLIENT)
+    observed = []
+
+    @fw.secure_tool(tool_name="read_note", sanitize_output=False)
+    def read_note(agent, **kwargs):
+        observed.append(kwargs)
+
+    context = SimpleNamespace(session_id="s1", agent_id="agent-a")
+    module.CLIENT.guardrail_response = {"verdict": "REDACTED", "sanitized_tool_args": {}}
+    read_note(context, note_id="fixture")
+    module.CLIENT.guardrail_response = {"verdict": "BLOCKED"}
+    with pytest.raises(PermissionError):
+        read_note(context, note_id="fixture")
+    assert observed == [{}]
 
 
 def test_streaming_sanitization_blocks_chunk():

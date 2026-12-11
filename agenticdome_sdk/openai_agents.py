@@ -526,12 +526,13 @@ class AgenticDomeOpenAIAgentsFirewall:
         env = AgenticDomeOpenAIAgentsFirewall._extract_result(decision)
         return str(env.get("reason") or env.get("message") or decision)
 
-    def _ctx_attr(self, ctx: Any, *names: str, default: Any = None) -> Any:
+    @staticmethod
+    def _ctx_attr(ctx: Any, *names: str, default: Any = None) -> Any:
         for name in names:
             try:
                 if isinstance(ctx, dict) and ctx.get(name) is not None:
                     return ctx.get(name)
-                value = getattr(ctx, name)
+                value = getattr(ctx, name, None)
                 if value is not None:
                     return value
             except Exception:
@@ -548,15 +549,19 @@ class AgenticDomeOpenAIAgentsFirewall:
             or "openai_agent"
         )
 
-    def _ctx_session_id(self, ctx: Any) -> str:
-        direct = self._ctx_attr(ctx, "session_id", "run_id", "trace_id", "conversation_id", "request_id", "thread_id")
+    @classmethod
+    def _explicit_session_id(cls, ctx: Any) -> str:
+        direct = cls._ctx_attr(ctx, "session_id", "run_id", "trace_id", "conversation_id", "request_id", "thread_id")
         if direct:
-            return self._safe_str(direct)
-        context_obj = self._ctx_attr(ctx, "context", default=None)
-        if context_obj is not None:
-            nested = self._ctx_attr(context_obj, "session_id", "run_id", "trace_id", "conversation_id", "thread_id")
-            if nested:
-                return self._safe_str(nested)
+            return cls._safe_str(direct)
+        context_obj = cls._ctx_attr(ctx, "context", default=None)
+        nested = cls._ctx_attr(context_obj, "session_id", "run_id", "trace_id", "conversation_id", "thread_id")
+        return cls._safe_str(nested) if nested else ""
+
+    def _ctx_session_id(self, ctx: Any) -> str:
+        session_id = self._explicit_session_id(ctx)
+        if session_id:
+            return session_id
         if self.config.require_explicit_session_id or (self.config.production_mode and self.config.require_stable_session_id_in_prod):
             raise OpenAIAgentsFirewallDenied("Missing stable session_id/run_id/trace_id in OpenAI Agents context.")
         return f"openai-agents-{uuid.uuid4().hex}"
@@ -796,6 +801,7 @@ class AgenticDomeOpenAIAgentsFirewall:
         tool_platform: Optional[str] = None,
         policy_context: Optional[Dict[str, Any]] = None,
         tool_schema: Optional[Any] = None,
+        workload_uuid: Optional[str] = None,
     ) -> Dict[str, Any]:
         clean_args = self._strip_private_args(tool_args)
         effective_tool_platform = self._tool_platform(tool_platform, clean_args)
@@ -822,6 +828,7 @@ class AgenticDomeOpenAIAgentsFirewall:
                     extra={"source_agent_id": source_agent_id or agent_id, "tool_platform": effective_tool_platform},
                 ),
                 source_agent_id=source_agent_id,
+                workload_uuid=workload_uuid,
             )
             if self._verdict(response) == "BLOCKED":
                 reason = self._reason(response)
@@ -1083,6 +1090,8 @@ class AgenticDomeOpenAIAgentsFirewall:
                 preserve_structured_output=preserve_structured_output,
                 policy_context={**policy_context, "request_purpose": "openai_agents_tool_output_review", "tool_name": tool_name},
             )
+        secured.__agenticdome_manual_tool__ = True
+        secured.__agenticdome_manual_tool_result__ = sanitize_output
         return secured
 
     def wrap_delegated_tool_handler(
@@ -1135,6 +1144,8 @@ class AgenticDomeOpenAIAgentsFirewall:
                     "execution_text": text_builder(ctx, clean_args) if text_builder else f"[OpenAI Agents] Specialist {agent_id} executes approved {tool_name}",
                 },
             )
+        secured.__agenticdome_manual_tool__ = True
+        secured.__agenticdome_manual_tool_result__ = sanitize_output
         return secured
 
     def secure_tool(
@@ -1203,6 +1214,7 @@ class AgenticDomeOpenAIAgentsFirewall:
             session_id = self._ctx_session_id(ctx)
             await self.screen_input(session_id=session_id, agent_id=agent_id, text=self._serialize_for_review(input), policy_context={"guardrail": "agenticdome_input"})
             return None
+        guardrail.__agenticdome_manual_surface__ = "input"
         return guardrail
 
     def create_output_guardrail(self) -> Callable[..., Awaitable[Any]]:
@@ -1211,6 +1223,7 @@ class AgenticDomeOpenAIAgentsFirewall:
             session_id = self._ctx_session_id(ctx)
             sanitized = await self.sanitize_output(session_id=session_id, agent_id=agent_id, text=self._serialize_for_review(output), policy_context={"guardrail": "agenticdome_output"})
             return sanitized
+        guardrail.__agenticdome_manual_surface__ = "output"
         return guardrail
 
     async def run_agent_stream_securely(

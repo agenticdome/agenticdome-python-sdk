@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agenticdome-python-sdk"
-version = "1.2.52"
+version = "1.2.53"
 description = "Official Python SDK for AgenticDome security guardrails, DLP, tool authorization, and multi-agent delegation enforcement."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -144,6 +144,7 @@ all = [
     "claude-agent-sdk>=0.2.126,<=0.2.189",
     "smolagents==1.26.0"
 ]
+login = ["keyring>=25,<26"]
 dev = [
     "pytest>=8.0.0",
     "anyio>=4.0.0",
@@ -168,15 +169,18 @@ Security = "https://github.com/agenticdome/agenticdome-python-sdk/security/polic
 [project.scripts]
 agenticdome-demo = "agenticdome_sdk.demo:main"
 agenticdome-docker-guard = "agenticdome_sdk.docker_guard:main"
-agenticdome = "agenticdome_sdk.onboarding_cli:main"
+agenticdome = "agenticdome_sdk._command:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["agenticdome_sdk*"]
 exclude = ["tests*", "examples*"]
 
+[tool.setuptools]
+py-modules = ["agenticdome"]
+
 [tool.setuptools.package-data]
-agenticdome_sdk = ["*.cjs", "catalog_snapshot.json"]
+agenticdome_sdk = ["*.cjs", "catalog_snapshot.json", "ci_templates/*.yml"]
 
 [tool.ruff]
 line-length = 120

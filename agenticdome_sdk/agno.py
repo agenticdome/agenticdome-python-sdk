@@ -9,7 +9,7 @@ import os
 import time
 import uuid
 from collections import defaultdict, deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from threading import Lock
 from typing import Any, AsyncIterator, Callable, Deque, Dict, List, Optional, Tuple
 
@@ -1159,6 +1159,7 @@ class AgenticDomeAgnoFirewall:
             tool_platform=tool_platform,
             tool_name=tool_name,
             tool_args=clean_args,
+            workload_uuid=kwargs.get("workload_uuid"),
             policy_context=self._policy_context(
                 kwargs,
                 agent_id=agent_id,
@@ -1546,6 +1547,54 @@ def attach_firewall(agent_or_team: Any, *, include_tool_hook: bool = True) -> An
     return get_default_firewall().attach_firewall(agent_or_team, include_tool_hook=include_tool_hook)
 
 
+def canary_dispatcher(module: Any = None, target: Any = None) -> tuple[str, Callable[..., Any]]:
+    del module, target
+    framework_path = "agenticdome_sdk.agno.AgenticDomeAgnoFirewall.authorize_tool_call"
+
+    def dispatch(
+        *,
+        tool_name: str,
+        tool_args: Dict[str, Any],
+        agent_id: str,
+        session_id: str,
+        request_purpose: str,
+        policy_context: Dict[str, Any],
+        handler: Callable[..., Any],
+        client: AgenticDomeClient,
+        workload_uuid: Optional[str] = None,
+    ) -> Any:
+        del request_purpose
+        config = replace(load_config(), report_incidents=False, audit_logging=False, otel_enabled=False, retry_attempts=1)
+        firewall = AgenticDomeAgnoFirewall(
+            config=config,
+            client=client,
+            token_store=InMemoryDecisionTokenStore(config.tenant_id),
+        )
+        agent = type("AgenticDomeAgnoCanaryAgent", (), {"id": agent_id, "session_id": session_id})()
+        try:
+            firewall.authorize_tool_call(
+                agent=agent,
+                kwargs={
+                    "session_id": session_id,
+                    "policy_context": {
+                        **dict(policy_context or {}),
+                        "request_purpose": "agno_tool_call",
+                    },
+                    "workload_uuid": workload_uuid,
+                    "text": "Agno first-block canary tool call",
+                },
+                tool_name=tool_name,
+                tool_args=dict(tool_args or {}),
+            )
+        except AgenticDomeAgnoDenied as exc:
+            from .generic_python import AgenticDomeActionDenied
+
+            raise AgenticDomeActionDenied("AgenticDome blocked Agno canary tool") from exc
+        return handler()
+
+    return framework_path, dispatch
+
+
 __all__ = [
     "FirewallConfig",
     "load_config",
@@ -1566,4 +1615,5 @@ __all__ = [
     "cybersec_tool_hook",
     "sanitize_retrieved_text",
     "attach_firewall",
+    "canary_dispatcher",
 ]

@@ -1,6 +1,6 @@
 # AgenticDome Python SDK
 
-Python 3.11+ is required from SDK 1.2.44. Release certification gates cover
+Python 3.11+ is required from SDK 1.2.44. Release qualification gates cover
 CPython 3.11–3.14 using the same built wheel; newer interpreters require a
 separate qualification run. Framework compatibility also depends on that
 framework's supported versions and resolved dependencies.
@@ -10,35 +10,147 @@ framework's supported versions and resolved dependencies.
 [![CI](https://github.com/agenticdome/agenticdome-python-sdk/actions/workflows/ci.yml/badge.svg)](https://github.com/agenticdome/agenticdome-python-sdk/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](https://www.apache.org/licenses/LICENSE-2.0)
 
-[Source and examples](https://github.com/agenticdome/agenticdome-python-sdk) · [Customer onboarding guide](docs/customer-onboarding.md) · [Framework integration guides](https://github.com/agenticdome/agenticdome-python-sdk/tree/main/docs/frameworks) · [MCP integration guide](https://github.com/agenticdome/agenticdome-python-sdk/blob/main/docs/mcp-integration.md) · [Issue tracker](https://github.com/agenticdome/agenticdome-python-sdk/issues) · [Security policy](https://github.com/agenticdome/agenticdome-python-sdk/blob/main/SECURITY.md) · [PyPI package](https://pypi.org/project/agenticdome-python-sdk/)
+[Source and examples](https://github.com/agenticdome/agenticdome-python-sdk) · [Customer onboarding guide](docs/customer-onboarding.md) · [Workload federation guide](docs/workload-federation.md) · [Platform rollout guide](docs/platform-rollout.md) · [Kubernetes](docs/platforms/kubernetes.md) · [AWS Lambda](docs/platforms/aws-lambda.md) · [Docker and Compose](docs/platforms/docker-compose.md) · [Cloud Run](docs/platforms/cloud-run.md) · [Azure Functions](docs/platforms/azure-functions.md) · [Framework integration guides](https://github.com/agenticdome/agenticdome-python-sdk/tree/main/docs/frameworks) · [MCP integration guide](https://github.com/agenticdome/agenticdome-python-sdk/blob/main/docs/mcp-integration.md) · [Issue tracker](https://github.com/agenticdome/agenticdome-python-sdk/issues) · [Security policy](https://github.com/agenticdome/agenticdome-python-sdk/blob/main/SECURITY.md) · [PyPI package](https://pypi.org/project/agenticdome-python-sdk/)
 
 > **Production-grade security guardrails, DLP, tool authorization, and cryptographically verified multi-agent delegation for Python autonomous AI runtimes.**
 
-`agenticdome-python-sdk` is the official Python SDK and middleware package for [AgenticDome](https://agenticdome.io). It enforces deterministic security controls at every boundary your agents cross — prompt ingress, tool execution, agent-to-agent handoffs, and output egress — using the tenant's assigned AgenticDome runtime sidecar.
+`agenticdome-python-sdk` is the official Python SDK and middleware package for [AgenticDome](https://agenticdome.io). It applies deterministic security controls at supported agent boundaries — prompt ingress, tool execution, agent-to-agent handoffs, retrieval and output egress — using the tenant's assigned AgenticDome runtime sidecar. The portal labels a path proven or protected only after retained runtime evidence exists for that workload.
 
 **One security pattern, fifteen runtimes:** CrewAI · PydanticAI · LangGraph/LangChain · Microsoft Agent Framework · Microsoft AutoGen · Microsoft AI Foundry · OpenAI Agents SDK · Claude Agent SDK · Hugging Face smolagents · Agno · Google ADK · LlamaIndex · AWS Bedrock · MCP hosts/gateways · custom Python.
 
-## Five-minute developer trial
+## Start an application with automatic tool hooks
 
-### 1. Install
+Configure the SDK for its assigned runtime. From the workload folder, run
+`agenticdome detect` for a read-only preview, then put `agenticdome run --`
+before the command you already use.
+
+```bash
+agenticdome run -- python app.py
+agenticdome run -- uvicorn main:app --workers 4
+agenticdome run -- gunicorn -k uvicorn.workers.UvicornWorker main:app
+agenticdome run -- celery -A tasks worker
+agenticdome run -- streamlit run app.py
+agenticdome run -- python -m my_agent
+agenticdome run -- node server.js
+agenticdome run -- npx tsx agent.ts
+```
+
+The Node commands use the TypeScript SDK installed in the project. FastAPI,
+Flask, Django, Streamlit and Express host apps. AgenticDome hooks supported agent
+frameworks inside them. The Python entry point also supports `import agenticdome`
+followed by `agenticdome.protect()`.
+
+`agenticdome status` groups local hook reports by workload and worker. In a
+Python workload, look for MCP client `ClientSession.call_tool`, Python MCP SDK's
+FastMCP tool handlers, LangGraph `ToolNode`, OpenAI Agents function tools, PydanticAI function tools, CrewAI tool
+hooks or Google ADK function tools. Review the installed-version and skipped-boundary details. A hook
+report confirms attachment only. Run a harmless tool test to confirm a runtime
+decision on the real call path before relying on that attachment.
+
+For a workload registered with `agenticdome connect`, see its signed startup
+reports under Observe → Coverage & assurance → Verified actions → SDK startup
+hooks. The SDK uses the workload's local attestation key, sends only hook status
+and version metadata, and keeps local status available when the portal cannot
+be reached. For a managed deployment, set `AGENTICDOME_CONTROL_PLANE_URL`,
+`AGENTICDOME_TENANT_ID`, `AGENTICDOME_WORKLOAD_UUID` and
+`AGENTICDOME_ATTESTATION_KEY_PATH`. `AGENTICDOME_EVIDENCE_ENABLED=false` keeps
+startup reports local. Local simulation stays offline.
+
+Resolved CrewAI kickoff inputs and tool results, and OpenAI Agents input,
+function-tool results and final outputs, use the SDK's observe queue. The SDK sends bounded
+snapshots to the assigned runtime while the app continues with its original
+inputs and results. OpenAI Agents streaming delivers chunks as usual and
+observes the assembled final response. A manual AgenticDome guardrail from the
+SDK's guardrail factory takes precedence on its own surface. A tool with manual
+AgenticDome result review keeps that review. Its automatic result observation
+stays available when manual integration covers only the tool call. Startup
+reports include the queue's sent, dropped and failed counts.
+
+LangGraph's native `ToolNode` also observes completed tool messages, including
+messages returned in a `Command` update. A bounded copy of the message content
+goes to the observe queue while the graph continues with the original result.
+The manual SDK tool wrapper keeps its own result review when enabled.
+
+Google ADK observes the text in model requests after the app's before-model
+callbacks have prepared the request. The model call continues while the runtime
+reviews the text. An existing SDK before-model callback keeps its own review.
+Structured function results and media need their own verified coverage paths.
+
+LlamaIndex retrievers using the native retrieval event also observe returned
+text. The SDK takes a bounded snapshot of the returned text nodes and the
+application continues with its original nodes. The manual SDK retriever
+wrapper keeps its existing reviews without an additional automatic one.
+LlamaIndex query engines also observe native query input and completed
+responses. Streaming returns chunks as the runtime produces them. The SDK
+queues a bounded text snapshot after the stream completes.
+Set `AGENTICDOME_SURFACES=tool_call` to keep automatic tool checks and omit
+the other observations. You can also set `tool_result = false` under
+`[surfaces]` in `agenticdome.toml`. The environment setting takes precedence.
+
+Use `@agenticdome.tool` on an explicit custom Python tool executor. Use the
+manual SDK adapters for framework boundaries outside the listed automatic
+hooks and the existing Gateway integration for supported network tools.
+
+## Three-command SDK path
+
+For a workload already registered in the AgenticDome console, start with the
+path the onboarding checklist expects. The browser-approved login keeps API keys
+out of the terminal, and `agenticdome run --` leaves the application source
+unchanged.
 
 ```bash
 pip install agenticdome-python-sdk
+agenticdome login
+agenticdome run -- python app.py
 ```
 
-### 2. Enable the offline simulator
+Run `agenticdome status` after startup. It reports which framework entry points
+attached and which did not. Treat that hook report as attachment evidence only:
+run a harmless real tool path or the available canary proof before claiming a
+decision path is proven. Use the [workload federation guide](docs/workload-federation.md)
+when the runtime can exchange Kubernetes, GitHub Actions, AWS, Google Compute
+Engine or generic OIDC proof instead of carrying a Runtime API key.
+Zero-code setup covers supported automatic hooks and routed Gateway traffic; plain custom tool functions still need a reviewed decorator or Gateway route.
+
+For rollout review, keep the SDK evidence handoff together: browser-approved
+login or federation, workload identity proof or retained legacy credential
+evidence, startup hook report, retained real runtime decisions, canary proof and
+exact-tool replay plus manager approval evidence. That bundle supports only the SDK checklist
+for this workload. It does not prove a Gateway route.
+
+## Gateway path for routed calls
+
+Use the Gateway instead of SDK hooks when the work to control is a routed MCP,
+API, GraphQL or A2A call and the application can send that traffic through an
+assigned sidecar.
+
+```bash
+agenticdome login
+agenticdome gateway up
+```
+
+The Gateway checklist is separate from the SDK checklist. A signed sidecar
+heartbeat proves deployment health only. A route starts in observe mode and
+needs its own retained forwarded request, shared Action Firewall decision and
+reviewed route-enforcement evidence before the portal can label that route
+proven or enforcing. The built-in Gateway self-test proves the sidecar decision
+path, not every customer route.
+Legacy Runtime API keys remain a fallback credential path where keyless identity is not available; they are not route traffic, decision or enforcement evidence.
+
+For Gateway rollout review, keep the route evidence handoff together: signed
+sidecar heartbeat, caller identity, reviewed route record, forwarded request,
+retained Gateway decision, self-test proof and exact-route replay plus manager
+approval evidence. That bundle supports only the Gateway checklist for that route.
+It does not prove SDK hooks inside the application.
+
+### Offline simulator
 
 ```bash
 export AGENTICDOME_MODE=local_sim
+agenticdome-demo --framework langgraph --scenario both
 ```
 
 No account, API key, tenant, network connection, or third-party framework package is required.
-
-### 3. See one allowed and one blocked action
-
-```bash
-agenticdome-demo --framework langgraph --scenario both
-```
 
 Look for `ALLOWED — TOOL WOULD EXECUTE` followed by `BLOCKED — TOOL WOULD NOT EXECUTE`.
 
@@ -49,7 +161,7 @@ Look for `ALLOWED — TOOL WOULD EXECUTE` followed by `BLOCKED — TOOL WOULD NO
 > payload and points you to the matching integration; it is not a LangGraph
 > integration test.
 
-### 4. Select your framework
+### Select your framework
 
 ```bash
 agenticdome-demo --list-frameworks
@@ -58,19 +170,20 @@ agenticdome-demo --framework all --scenario both
 
 You can also open the [framework example gallery](examples/README.md) and run the individual example matching your stack. Before editing production code, choose the dedicated [framework integration guide](docs/frameworks/README.md), then use the [production integration playbook](examples/PRODUCTION_INTEGRATION.md) for the cross-framework attachment and proof checklist. MCP host and gateway developers can follow the dedicated [MCP Action Firewall guide](https://github.com/agenticdome/agenticdome-python-sdk/blob/main/docs/mcp-integration.md).
 
-If this is an application you intend to connect, start the local Integration
-Assistant from its repository root. It discovers likely protection points and
-keeps source code on your machine:
+If this is an application you intend to connect manually or through the older
+guided edit flow, start the local Integration Assistant from its repository
+root. It discovers likely protection points and keeps source code on your
+machine:
 
 ```bash
 agenticdome init
 agenticdome inspect --output agenticdome-inspection.json
 ```
 
-`init` writes the secret-free inspection and local configuration. For the
-certified onboarding path, obtain the assigned sidecar and a dedicated
-`integration_copilot` key, run `agenticdome integrate preview` and
-`agenticdome integrate status`, review the saved
+`init` writes the secret-free inspection and local configuration. For the older
+guided edit path, use the assigned sidecar and, where that flow still requires
+it, a dedicated `integration_copilot` key. Run
+`agenticdome integrate preview` and `agenticdome integrate status`, review the saved
 local exact diff and change summary, explicitly approve a supported edit or
 attach other boundaries manually, then run
 `agenticdome verify --run-tests --output .agenticdome/verification.json`.
@@ -107,7 +220,7 @@ prompt, tool, A2A/delegation, MCP and output API methods; categories may
 overlap and TypeScript call sites are not parsed by this Python checker. Mixed
 application/MCP workloads get a separate MCP review path.
 Each preview rescans the selected workload. If code added a framework after
-`init`, its certified hook contract is included in the new plan and flagged for
+`init`, its tested hook contract is included in the new plan and flagged for
 review without changing `.agenticdome/config.json`; a framework still in that
 config but absent from the current scan is flagged for confirmation. Run
 `agenticdome integrate status` for the saved next action and import a fresh
@@ -199,6 +312,26 @@ languages and candidate boundaries can be discovered locally; business
 purpose, sensitive actions and managed-versus-sovereign deployment remain
 explicit customer decisions and are not guessed from source code.
 
+### Browser-approved developer login
+
+Run the command from the directory where you will manage the Gateway.
+Use your tenant's portal URL for a downstream control plane.
+
+```bash
+agenticdome login --scope gateway:deploy --portal https://www.agenticdome.io
+```
+
+A tenant manager signs in and approves the displayed access using the code from
+the terminal. For a registered workload, use
+`agenticdome login --scope workload:login --workload <workload-uuid>` with the
+appropriate portal URL. An access token lasts up to 15 minutes and can be
+renewed for up to seven days.
+
+Install `agenticdome-python-sdk[login]` to enable OS keychain support. If an OS
+keychain is unavailable on Linux or macOS, the CLI reports that it saved the
+credential in a private 0600 file under `~/.agenticdome-login`. Each login
+is tied to the original directory. Developer login is for CLI management.
+
 `agenticdome init` creates local configuration without contacting Copilot.
 `inspect` and `plan` send source-free structural metadata to the assigned
 tenant sidecar. A selection spanning several deployable packages is analyzed
@@ -220,7 +353,11 @@ required-versus-optional workflow.
 
 ### 5. Connect the same integration to AgenticDome
 
-When you are ready to test real tenant policy, remove `AGENTICDOME_MODE=local_sim`, obtain the assigned runtime sidecar URL, Runtime/SDK API key and tenant ID from AgenticDome, and configure:
+When you are ready to test real tenant policy, remove `AGENTICDOME_MODE=local_sim`
+and use browser-approved login or workload federation for the standard path. If
+the workload is using the advanced legacy key fallback, obtain the assigned
+runtime sidecar URL, Runtime/SDK API key and tenant ID from AgenticDome, and
+configure:
 
 ```bash
 unset AGENTICDOME_MODE
@@ -251,19 +388,20 @@ result = crew.kickoff()          # hostile prompts, unsafe tools, and rogue
 
 ## Contents
 
-1. [Five-minute developer trial](#five-minute-developer-trial)
-2. [Why AgenticDome](#why-agenticdome)
-3. [How It Works](#how-it-works)
-4. [Quickstart](#quickstart)
-5. [Installation](#installation)
-6. [Configuration](#configuration)
-7. [Choosing Your Integration Point](#choosing-your-integration-point) — [dedicated framework guides](docs/frameworks/README.md)
-8. [Framework Integrations](#framework-integrations)
+1. [Three-command SDK path](#three-command-sdk-path)
+2. [Gateway path for routed calls](#gateway-path-for-routed-calls)
+3. [Why AgenticDome](#why-agenticdome)
+4. [How It Works](#how-it-works)
+5. [Quickstart](#quickstart)
+6. [Installation](#installation)
+7. [Configuration](#configuration)
+8. [Choosing Your Integration Point](#choosing-your-integration-point) — [dedicated framework guides](docs/frameworks/README.md)
+9. [Framework Integrations](#framework-integrations)
    - [CrewAI](#crewai) · [PydanticAI](#pydanticai) · [LangGraph](#langgraph) · [Microsoft Agent Framework](#microsoft-agent-framework) · [Microsoft AutoGen](#microsoft-autogen) · [Microsoft AI Foundry](#microsoft-ai-foundry) · [OpenAI Agents SDK](#openai-agents-sdk) · [Claude Agent SDK](#claude-agent-sdk) · [Hugging Face smolagents](#hugging-face-smolagents) · [Agno](#agno) · [Google ADK](#google-adk) · [LlamaIndex](#llamaindex) · [AWS Bedrock](#aws-bedrock) · [MCP Host / Gateway](#mcp-host--gateway)
-9. [Core SDK Client (Custom Runtimes)](#core-sdk-client-custom-runtimes)
-10. [Production Deployment](#production-deployment)
-11. [Source Installation and Verification](#source-installation-and-verification)
-12. [Licensing](#licensing)
+10. [Core SDK Client (Custom Runtimes)](#core-sdk-client-custom-runtimes)
+11. [Production Deployment](#production-deployment)
+12. [Source Installation and Verification](#source-installation-and-verification)
+13. [Licensing](#licensing)
 
 ---
 
@@ -345,7 +483,7 @@ Customer application                                             |
                      AgenticDome SDK protection boundaries
 ```
 
-The SDK must be attached in application code; setting environment variables alone does not intercept a framework. The assigned sidecar authenticates the tenant and evaluates live requests. Tools still execute in the customer's environment or selected provider unless a separate execution service has been deliberately configured.
+The SDK must be attached through `agenticdome run`, `agenticdome_sdk.protect()`, or a reviewed manual integration; setting environment variables alone does not intercept a framework. The assigned sidecar authenticates the tenant and evaluates live requests. Tools still execute in the customer's environment or selected provider unless a separate execution service has been deliberately configured.
 
 ### Where the assigned runtime runs
 
@@ -401,7 +539,9 @@ example. The SDK refuses that mode when `AGENTICDOME_PRODUCTION_MODE=true`.
 
 Browse the public [`examples/`](examples/README.md) gallery for a runnable allowed/blocked example for CrewAI, PydanticAI, LangGraph, Microsoft Agent Framework, AutoGen, AI Foundry, OpenAI Agents, Claude, smolagents, Agno, Google ADK, LlamaIndex, Bedrock, MCP, and custom Python. Local blocked/redacted results emit safe terminal logs containing verdict metadata only—not raw prompts, arguments, keys, or secrets.
 
-**2. Onboard for real enforcement.** Create an account in the AgenticDome Management Console, obtain your tenant identifier and Runtime / SDK API key, and identify the tenant's assigned runtime sidecar.
+**2. Onboard for real enforcement.** Register the workload in the
+AgenticDome Management Console, approve the browser login, and use the assigned
+runtime sidecar. Do not copy a Runtime / SDK API key for the standard path.
 
 **3. Install** the SDK with the extra matching your framework:
 
@@ -409,7 +549,23 @@ Browse the public [`examples/`](examples/README.md) gallery for a runnable allow
 pip install "agenticdome-python-sdk[crewai]"     # or pydanticai, langgraph, ...
 ```
 
-**4. Configure** the three required production environment variables (live clients fail with a configuration error rather than silently running unprotected):
+**4. Start the workload through the launcher.** This leaves application source
+unchanged and reports the framework hooks that attached:
+
+```bash
+agenticdome login --scope workload:login --workload <workload-uuid>
+agenticdome run -- python app.py
+agenticdome status
+```
+
+`agenticdome status` is attachment evidence only. Prove a real decision path
+with a retained runtime decision or canary proof before activating enforcement
+or claiming that SDK path is protected.
+
+**Advanced legacy configuration.** If a workload cannot use browser-approved
+login or federation yet, configure the existing runtime variables explicitly.
+Live clients fail with a configuration error rather than silently running
+unprotected:
 
 ```bash
 # Tenant runtime sidecar URL. Do not use the control-plane website URL here.
@@ -418,7 +574,10 @@ export AGENTICDOME_API_KEY="your_api_key_abc123..."
 export AGENTICDOME_TENANT_ID="your_tenant_id_xyz789..."
 ```
 
-**5. Attach** AgenticDome at your framework's boundary — environment variables alone never intercept execution; every framework needs its one-time code attachment (see [Choosing Your Integration Point](#choosing-your-integration-point)):
+**5. Manual attachment, when you choose not to use `agenticdome run`.** Attach
+AgenticDome at your framework's boundary. Environment variables alone never
+intercept execution; every manual integration needs a reviewed code attachment
+(see [Choosing Your Integration Point](#choosing-your-integration-point)):
 
 ```python
 # CrewAI example: one import in your bootstrap, before crews are built.
@@ -485,7 +644,7 @@ Some adapters are dependency-light at import time: Google ADK, LlamaIndex, Bedro
 
 AgenticDome supports framework versions inside the dependency ranges declared by the published package. Check the package metadata and compatibility table before upgrading an integration, especially for multi-package stacks such as LangGraph/LangChain.
 
-This means upgrading support for the latest framework does not silently drop customers on the previously certified version. Versions below the displayed certified floor are not claimed as supported until they are tested. Customers managing framework dependencies themselves may install the core SDK without an extra, but their framework version must still be inside the certified range for a production support claim.
+This means upgrading support for the latest framework does not silently drop customers on the previously tested version. Versions below the displayed tested floor are not claimed as supported until they are tested. Customers managing framework dependencies themselves may install the core SDK without an extra, but their framework version must still be inside the catalog-compatible range for a production support claim.
 
 ---
 
@@ -494,7 +653,7 @@ This means upgrading support for the latest framework does not silently drop cus
 AgenticDome has two setup layers, and both are required:
 
 1. **Configuration layer** — environment variables that every framework reads at runtime. Global to the process, container, worker, or serverless function.
-2. **Code integration layer** — the framework boundary where AgenticDome is attached, imported, or wrapped (next section).
+2. **Attachment layer** — `agenticdome run`, `agenticdome_sdk.protect()`, or the reviewed framework boundary where AgenticDome is imported or wrapped (next section).
 
 Environment variables do **not** intercept framework execution by themselves.
 
@@ -517,6 +676,100 @@ export AGENTICDOME_API_BASE="https://demo-sidecar.agenticdome.io"   # tenant run
 export AGENTICDOME_API_KEY="your_api_key_abc123..."
 export AGENTICDOME_TENANT_ID="your_tenant_id_xyz789..."
 ```
+
+### Keyless guardrail calls with workload identity
+
+A manager can enable **Allow workload token exchange** on a managed deployment with an approved
+Kubernetes service account or external OpenID Connect issuer. Use the deployment's
+assigned runtime URL, approved audience and native agent ID. With Kubernetes, mount
+a projected service-account token for that audience. With another approved issuer,
+use a renewable JWT file or provide a callable that returns a fresh signed proof.
+
+```python
+from agenticdome_sdk import AgenticDomeClient
+from agenticdome_sdk.federation import FederatedIdentity, projected_token
+
+identity = FederatedIdentity(
+    api_base="https://runtime.example.com",
+    tenant_id="tenant-id",
+    deployment_id="12345678-1234-4234-8234-123456789abc",
+    agent_id="support-agent",
+    framework="python",
+    proof=projected_token("/var/run/secrets/agenticdome/token"),
+)
+with identity:
+    client = AgenticDomeClient(federated_identity=identity)
+    result = client.guardrail_validate(
+        text="Summarize the support request.", agent_id="support-agent",
+        platform="python", direction="input",
+    )
+```
+
+For platform-injected workloads, the SDK can build the same identity from
+environment. Set `AGENTICDOME_WORKLOAD_IDENTITY_PROVIDER` to one of
+`projected_token`, `github_actions`, `aws_sts`, `gcp_compute_engine`,
+`azure_managed_identity` or `azure_workload_identity`, plus
+`AGENTICDOME_API_BASE`, `AGENTICDOME_TENANT_ID`,
+`AGENTICDOME_IDENTITY_DEPLOYMENT`, `AGENTICDOME_AGENT_ID` and
+`AGENTICDOME_AGENT_FRAMEWORK`. When those settings are present and no API key,
+bearer token or service token is configured, `AgenticDomeClient()` prewarms the
+workload exchange at startup and sends only the short-lived agent token on
+guardrail decisions.
+
+In GitHub Actions, grant the job `id-token: write`, then pass
+`proof=github_actions_token("approved-audience")` using the function from
+`agenticdome_sdk.federation`. Approve the job's specific subject in the deployment.
+
+On a Google Compute Engine VM, register `https://accounts.google.com` as an
+applications-only identity provider with a dedicated audience. Bind the external
+workload to the numeric unique ID of the VM's attached service account. Use a
+dedicated service account when workloads need separate identities. Pass
+`proof=gcp_compute_engine_token("approved-audience")` using the function from
+`agenticdome_sdk.federation`. Compute Engine supplies the proof through VM metadata.
+The binding identifies the service account shared by any VMs using it. See
+[Google Cloud's Compute Engine identity guide](https://docs.cloud.google.com/compute/docs/instances/verifying-instance-identity).
+
+On an Azure workload with Managed Identity assigned, register the Entra issuer
+for the tenant, for example `https://sts.windows.net/<tenant-id>/`, and use the
+app ID URI approved as the token resource. Bind the deployment to the exact
+managed identity claim your tenant issues, such as `oid`, `appid`, `azp` or
+`client_id`. Pass `proof=azure_managed_identity_token("api://approved-resource")`
+from `agenticdome_sdk.federation`. The helper uses the fixed Azure Instance
+Metadata Service address and does not follow environment-supplied metadata URLs.
+For user-assigned managed identities, pass `client_id="..."`, `object_id="..."`
+or `resource_id="/subscriptions/.../resourceGroups/.../providers/Microsoft.ManagedIdentity/userAssignedIdentities/..."`
+so the metadata request selects the same identity that the deployment trust rule
+binds.
+If you prefer environment configuration, set `AGENTICDOME_AZURE_RESOURCE` plus
+one selector: `AGENTICDOME_AZURE_CLIENT_ID` or `AZURE_CLIENT_ID`,
+`AGENTICDOME_AZURE_OBJECT_ID`, or `AGENTICDOME_AZURE_RESOURCE_ID`, then pass
+`proof=azure_managed_identity_token_from_env()`, or set
+`AGENTICDOME_WORKLOAD_IDENTITY_PROVIDER=azure_managed_identity` and let
+`AgenticDomeClient()` use the environment-bound identity. The helper rejects
+ambiguous selectors and still uses only the fixed Azure metadata address.
+
+For Azure Workload Identity on AKS or another platform that projects an Entra
+federated token into a file, configure the deployment as an external issuer with
+the exact issuer, audience and subject or approved identity claim. Set
+`AGENTICDOME_AZURE_FEDERATED_TOKEN_FILE` or the standard
+`AZURE_FEDERATED_TOKEN_FILE`, plus `AZURE_TENANT_ID` and `AZURE_CLIENT_ID`
+for the workload application, then pass
+`proof=azure_workload_identity_token("api://your-approved-resource")`, or set
+`AGENTICDOME_WORKLOAD_IDENTITY_PROVIDER=azure_workload_identity`. The helper
+exchanges the projected file token with the fixed Entra tenant endpoint and
+returns the access token AgenticDome verifies. The runtime still verifies
+issuer, audience, expiry, binding and one-use replay before issuing the
+AgenticDome identity.
+
+When concurrently started processes get an identical metadata token, only one
+exchange can succeed. Retry startup once metadata can issue a fresh proof. A
+running workload retries renewal in the background and uses its existing
+runtime identity until it expires.
+
+Each proof can be exchanged once. Keep the issuer's token renewal interval within
+the usable runtime identity lifetime and monitor refresh failures. The SDK renews
+the runtime identity in the background and fails closed if no current identity is
+available. This mode supports `guardrail_validate` for the linked agent and framework.
 
 ### Recommended production baseline
 
@@ -810,6 +1063,14 @@ from agenticdome_sdk.crewai import (
 ---
 
 ### PydanticAI
+
+For agents created after `agenticdome run` or `protect()` installs the hooks,
+the SDK observes user prompts, bounded model context, tool results and
+completed output through PydanticAI capabilities. Stream chunks still
+flow through the application as usual. These surfaces use the observe queue.
+The run tracks previously reviewed tool text by call ID so repeated text in
+model context needs one review. Existing manual AgenticDome reviews take
+precedence on their own surfaces.
 
 Attach lifecycle hooks where each `Agent(...)` is constructed, and always decorate tools that access data, systems, or external actions.
 
@@ -1267,7 +1528,7 @@ Family 2 policy receives a bounded rolling conversation window digest, participa
 
 **Existing AutoGen 0.2 deployments** — attach to the legacy `ConversableAgent.send()`, `receive()`, `a_send()`, and `a_receive()` lifecycles:
 
-Keep the customer's already-certified legacy AutoGen dependency in place and install the dependency-light base SDK (do not use the `[autogen]` extra, because that extra deliberately installs the current AgentChat release):
+Keep the customer's already-qualified legacy AutoGen dependency in place and install the dependency-light base SDK (do not use the `[autogen]` extra, because that extra deliberately installs the current AgentChat release):
 
 ```bash
 pip install agenticdome-python-sdk
@@ -2326,7 +2587,7 @@ Start with the dedicated [MCP Host and Gateway Action Firewall guide](https://gi
 pip install "agenticdome-python-sdk[mcp]"
 ```
 
-**MCP package compatibility:** the `[mcp]` extra uses the certified dependency range declared in the installed SDK release metadata and its matching [package configuration](pyproject.toml). See the [MCP integration guide](docs/mcp-integration.md) for the command to check the installed range. MCP 2.0 removed the certified `mcp.server.fastmcp` import surface used by the earlier native compatibility test. The transport-independent JSON-RPC firewall is tested at the certified floor and ceiling. Installing alongside another framework can narrow the range that the dependency resolver can select.
+**MCP package compatibility:** the `[mcp]` extra uses the tested dependency range declared in the installed SDK release metadata and its matching [package configuration](pyproject.toml). See the [MCP integration guide](docs/mcp-integration.md) for the command to check the installed range. MCP 2.0 removed the catalogued `mcp.server.fastmcp` import surface used by the earlier native compatibility test. The transport-independent JSON-RPC firewall is tested at the catalog floor and ceiling. Installing alongside another framework can narrow the range that the dependency resolver can select.
 
 **Wrap the forwarding boundary** — the full host flow is `JSON-RPC request → rate limit / upstream prompt screen → method authorization → optional delegation-token verification → third-party MCP server → list filtering / result sanitization → client`:
 

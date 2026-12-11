@@ -193,7 +193,11 @@ def test_mcp_documentation_tracks_certified_range_and_language_specific_scope() 
     assert "(../pyproject.toml)" in python_guide
     for guide in (python_readme, python_guide):
         assert not re.search(r"`mcp\s*(?:>=|==|<=)\s*\d", guide), "Read the release's MCP range from package metadata"
-    assert "MCP 2.0 removed the certified `mcp.server.fastmcp` import surface" in python_readme
+    for guide in (python_readme, python_guide):
+        assert re.search(
+            r"MCP 2\.0 removed the (?:catalogued )?`mcp\.server\.fastmcp` import surface",
+            guide,
+        )
 
     typescript_root = MONOREPO_SDK_ROOT / "js" / "agentguard_sdk" / "src"
     if typescript_root.is_dir():

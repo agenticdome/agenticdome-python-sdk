@@ -123,7 +123,8 @@ def test_production_snippets_compile_without_undefined_names_or_top_level_await(
     snippet = tmp_path / filename.replace(".md", ".py")
     snippet.write_text(source, encoding="utf-8")
     lint = subprocess.run(
-        [sys.executable, "-m", "ruff", "check", "--select", "F821", "--output-format", "concise", str(snippet)],
+        [sys.executable, "-m", "ruff", "check", "--no-cache", "--select", "F821",
+         "--output-format", "concise", str(snippet)],
         capture_output=True,
         text=True,
         check=False,
@@ -134,8 +135,10 @@ def test_production_snippets_compile_without_undefined_names_or_top_level_await(
 @pytest.mark.parametrize("filename", sorted(GUIDES))
 def test_each_framework_guide_is_self_contained_about_live_runtime_configuration(filename: str) -> None:
     text = (GUIDE_ROOT / filename).read_text(encoding="utf-8")
-    for variable in ("AGENTICDOME_API_BASE", "AGENTICDOME_API_KEY", "AGENTICDOME_TENANT_ID"):
+    for variable in ("AGENTICDOME_API_BASE", "AGENTICDOME_TENANT_ID"):
         assert variable in text, f"{filename}: missing {variable} production configuration"
+    assert "agenticdome login --scope workload:login" in text, f"{filename}: missing approved workload login"
+    assert "federation" in text.lower(), f"{filename}: missing unattended workload federation"
     assert "application-owned" in text.lower(), f"{filename}: application-owned inputs are not explained"
 
 

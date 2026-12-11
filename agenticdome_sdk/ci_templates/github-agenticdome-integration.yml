@@ -1,0 +1,329 @@
+# AgenticDome generated CI template: agenticdome.ci-template.v1
+name: AgenticDome integration preview
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      open_review_pr:
+        description: "Open an AgenticDome review pull request after the dry-run preview."
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  id-token: write
+  pull-requests: write
+
+jobs:
+  agenticdome-preview:
+    runs-on: ubuntu-latest
+    env:
+      AGENTICDOME_WORKLOAD_PATH: "__AGENTICDOME_WORKLOAD_PATH__"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install AgenticDome SDK
+        run: python -m pip install agenticdome-python-sdk
+      - name: Confirm GitHub OIDC federation
+        shell: bash
+        run: |
+          if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
+            echo "GitHub OIDC is not available. Keep permissions.id-token: write enabled and do not add AgenticDome API keys."
+            exit 1
+          fi
+          for name in AGENTICDOME_API_KEY AGENTICDOME_RUNTIME_API_KEY AGENTICDOME_TOKEN; do
+            if [ "${!name+x}" = "x" ]; then
+              echo "Legacy AgenticDome secret environment variable $name is present. Remove it and use OIDC federation."
+              exit 1
+            fi
+          done
+      - name: Run dry-run integration preview
+        run: agenticdome --path "$AGENTICDOME_WORKLOAD_PATH" coding-assistant run_ci_dry_run --output .agenticdome/ci-dry-run-summary.json
+      - name: Render dry-run summary
+        shell: bash
+        env:
+          AGENTICDOME_SUMMARY_PATH: ${{ env.AGENTICDOME_WORKLOAD_PATH }}/.agenticdome/ci-dry-run-summary.json
+          AGENTICDOME_SUMMARY_MARKDOWN: ${{ env.AGENTICDOME_WORKLOAD_PATH }}/.agenticdome/ci-dry-run-summary.md
+          AGENTICDOME_MANIFEST_PATH: ${{ env.AGENTICDOME_WORKLOAD_PATH }}/.agenticdome/ci-dry-run-manifest.json
+        run: |
+          python - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          summary_path = Path(os.environ["AGENTICDOME_SUMMARY_PATH"])
+          markdown_path = Path(os.environ["AGENTICDOME_SUMMARY_MARKDOWN"])
+          manifest_path = Path(os.environ["AGENTICDOME_MANIFEST_PATH"])
+          summary = json.loads(summary_path.read_text(encoding="utf-8"))
+          manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+          expected = summary.get("artifacts", {}).get("summary_markdown", ".agenticdome/ci-dry-run-summary.md")
+          if markdown_path.as_posix() != Path(os.environ["AGENTICDOME_WORKLOAD_PATH"], expected).as_posix():
+              raise SystemExit("AgenticDome summary markdown path mismatch")
+          if not markdown_path.is_file():
+              raise SystemExit("AgenticDome dry-run did not write the summary markdown artifact")
+          summary_markdown_artifact = manifest.get("summary_markdown_artifact") if isinstance(manifest.get("summary_markdown_artifact"), dict) else {}
+          if summary_markdown_artifact.get("schema") != "agenticdome.ci-dry-run-summary-markdown.v1":
+              raise SystemExit("AgenticDome CI dry-run summary markdown binding is missing")
+          if summary_markdown_artifact.get("path") != expected:
+              raise SystemExit("AgenticDome CI dry-run summary markdown path mismatch")
+          if summary_markdown_artifact.get("source_upload") is not False or summary_markdown_artifact.get("review_comment_binding") is not True:
+              raise SystemExit("AgenticDome CI dry-run summary markdown is not review comment evidence")
+          markdown_bytes = markdown_path.read_bytes()
+          if hashlib.sha256(markdown_bytes).hexdigest() != summary_markdown_artifact.get("sha256"):
+              raise SystemExit("AgenticDome CI dry-run summary markdown digest mismatch")
+          if len(markdown_bytes) != summary_markdown_artifact.get("bytes"):
+              raise SystemExit("AgenticDome CI dry-run summary markdown size mismatch")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as handle:
+              handle.write(markdown_path.read_text(encoding="utf-8"))
+          PY
+      - name: Validate review evidence manifest
+        shell: bash
+        env:
+          AGENTICDOME_SUMMARY_PATH: ${{ env.AGENTICDOME_WORKLOAD_PATH }}/.agenticdome/ci-dry-run-summary.json
+          AGENTICDOME_SUMMARY_MARKDOWN: ${{ env.AGENTICDOME_WORKLOAD_PATH }}/.agenticdome/ci-dry-run-summary.md
+          AGENTICDOME_MANIFEST_PATH: ${{ env.AGENTICDOME_WORKLOAD_PATH }}/.agenticdome/ci-dry-run-manifest.json
+        run: |
+          python - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          summary_path = Path(os.environ["AGENTICDOME_SUMMARY_PATH"])
+          markdown_path = Path(os.environ["AGENTICDOME_SUMMARY_MARKDOWN"])
+          manifest_path = Path(os.environ["AGENTICDOME_MANIFEST_PATH"])
+          summary = json.loads(summary_path.read_text(encoding="utf-8"))
+          manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+          expected = summary.get("artifacts", {}).get("ci_manifest", ".agenticdome/ci-dry-run-manifest.json")
+          if manifest_path.as_posix() != Path(os.environ["AGENTICDOME_WORKLOAD_PATH"], expected).as_posix():
+              raise SystemExit("AgenticDome CI dry-run manifest path mismatch")
+          digest = hashlib.sha256(manifest_path.read_bytes()).hexdigest()
+          if digest != summary.get("ci_dry_run_manifest_sha256"):
+              raise SystemExit("AgenticDome CI dry-run manifest digest mismatch")
+          review_only_flags = (
+              "source_upload",
+              "automatic_push",
+              "automatic_merge",
+              "automatic_commit",
+              "automatic_deploy",
+          )
+          if any(manifest.get(flag) is not False for flag in review_only_flags):
+              raise SystemExit("AgenticDome CI dry-run manifest is not review-only")
+          source_control = manifest.get("source_control") if isinstance(manifest.get("source_control"), dict) else {}
+          if source_control.get("branch_unchanged") is not True or source_control.get("head_unchanged") is not True:
+              raise SystemExit("AgenticDome CI dry-run source-control evidence is not stable")
+          if any(source_control.get(flag) is not False for flag in review_only_flags):
+              raise SystemExit("AgenticDome CI dry-run source-control evidence is not review-only")
+          review_contract = manifest.get("review_branch_contract") if isinstance(manifest.get("review_branch_contract"), dict) else {}
+          if review_contract.get("schema") != "agenticdome.review-branch-contract.v1":
+              raise SystemExit("AgenticDome CI dry-run review branch contract is missing")
+          if review_contract.get("operation") != "ci_dry_run":
+              raise SystemExit("AgenticDome CI dry-run review branch contract operation mismatch")
+          if review_contract.get("local_review_branch") is not True:
+              raise SystemExit("AgenticDome CI dry-run must run on a local AgenticDome review branch")
+          if review_contract.get("review_branch_required_for_source_edits") is not True:
+              raise SystemExit("AgenticDome CI dry-run review branch contract does not require review branches")
+          if review_contract.get("source_edits_allowed") is not False:
+              raise SystemExit("AgenticDome CI dry-run review branch contract allows source edits")
+          if any(review_contract.get(flag) is not False for flag in review_only_flags):
+              raise SystemExit("AgenticDome CI dry-run review branch contract is not review-only")
+          if review_contract.get("remote_tracking") is not False:
+              raise SystemExit("AgenticDome CI dry-run review branch must be local only")
+          required = {"inspection", "integration_plan", "preview_patch", "verification", "canary_proof", "report", "report_manifest"}
+          artifacts = manifest.get("artifacts") if isinstance(manifest.get("artifacts"), dict) else {}
+          missing = sorted(required - set(artifacts))
+          if missing:
+              raise SystemExit("AgenticDome required CI dry-run artifact is missing from manifest: " + ", ".join(missing))
+          preview_patch_artifact = manifest.get("preview_patch_artifact") if isinstance(manifest.get("preview_patch_artifact"), dict) else {}
+          if preview_patch_artifact.get("schema") != "agenticdome.ci-dry-run-preview-patch-artifact.v1":
+              raise SystemExit("AgenticDome CI dry-run preview patch binding is missing")
+          if preview_patch_artifact.get("path") != summary.get("artifacts", {}).get("preview_patch", ".agenticdome/scaffold/guided-integration.patch"):
+              raise SystemExit("AgenticDome CI dry-run preview patch path mismatch")
+          if preview_patch_artifact.get("source_upload") is not False or preview_patch_artifact.get("source_edit_preview") is not True:
+              raise SystemExit("AgenticDome CI dry-run preview patch is not review evidence")
+          patch_path = Path(os.environ["AGENTICDOME_WORKLOAD_PATH"], preview_patch_artifact.get("path", ""))
+          if not patch_path.is_file():
+              raise SystemExit("AgenticDome CI dry-run preview patch artifact file is missing")
+          preview_patch_entry = artifacts.get("preview_patch") if isinstance(artifacts.get("preview_patch"), dict) else {}
+          if preview_patch_entry.get("path") != preview_patch_artifact.get("path") or preview_patch_entry.get("exists") is not True:
+              raise SystemExit("AgenticDome CI dry-run preview patch artifact is missing from manifest")
+          patch_bytes = patch_path.read_bytes()
+          if hashlib.sha256(patch_bytes).hexdigest() != preview_patch_artifact.get("sha256"):
+              raise SystemExit("AgenticDome CI dry-run preview patch file digest mismatch")
+          if len(patch_bytes) != preview_patch_artifact.get("bytes"):
+              raise SystemExit("AgenticDome CI dry-run preview patch file size mismatch")
+          if preview_patch_entry.get("sha256") != preview_patch_artifact.get("sha256"):
+              raise SystemExit("AgenticDome CI dry-run preview patch digest mismatch")
+          if preview_patch_entry.get("bytes") != preview_patch_artifact.get("bytes"):
+              raise SystemExit("AgenticDome CI dry-run preview patch size mismatch")
+          report_artifact = manifest.get("report_artifact") if isinstance(manifest.get("report_artifact"), dict) else {}
+          if report_artifact.get("schema") != "agenticdome.ci-dry-run-report-artifact.v1":
+              raise SystemExit("AgenticDome CI dry-run report artifact binding is missing")
+          if report_artifact.get("report") != "AgenticDome_Integration.md":
+              raise SystemExit("AgenticDome CI dry-run report artifact path mismatch")
+          if report_artifact.get("report_manifest") != ".agenticdome/report-manifest.json":
+              raise SystemExit("AgenticDome CI dry-run report manifest path mismatch")
+          if report_artifact.get("source_upload") is not False or report_artifact.get("portal_import_binding") is not True:
+              raise SystemExit("AgenticDome CI dry-run report artifact is not importable review evidence")
+          summary_markdown_artifact = manifest.get("summary_markdown_artifact") if isinstance(manifest.get("summary_markdown_artifact"), dict) else {}
+          if summary_markdown_artifact.get("schema") != "agenticdome.ci-dry-run-summary-markdown.v1":
+              raise SystemExit("AgenticDome CI dry-run summary markdown binding is missing")
+          if summary_markdown_artifact.get("path") != summary.get("artifacts", {}).get("summary_markdown", ".agenticdome/ci-dry-run-summary.md"):
+              raise SystemExit("AgenticDome CI dry-run summary markdown path mismatch")
+          if summary_markdown_artifact.get("source_upload") is not False or summary_markdown_artifact.get("review_comment_binding") is not True:
+              raise SystemExit("AgenticDome CI dry-run summary markdown is not review comment evidence")
+          expected_summary_markdown = summary.get("artifacts", {}).get("summary_markdown", ".agenticdome/ci-dry-run-summary.md")
+          if markdown_path.as_posix() != Path(os.environ["AGENTICDOME_WORKLOAD_PATH"], expected_summary_markdown).as_posix():
+              raise SystemExit("AgenticDome CI dry-run summary markdown path mismatch")
+          markdown_bytes = markdown_path.read_bytes()
+          if hashlib.sha256(markdown_bytes).hexdigest() != summary_markdown_artifact.get("sha256"):
+              raise SystemExit("AgenticDome CI dry-run summary markdown digest mismatch")
+          if len(markdown_bytes) != summary_markdown_artifact.get("bytes"):
+              raise SystemExit("AgenticDome CI dry-run summary markdown size mismatch")
+          PY
+      - name: Write manifest-bound artifact path list
+        shell: bash
+        env:
+          AGENTICDOME_SUMMARY_PATH: ${{ env.AGENTICDOME_WORKLOAD_PATH }}/.agenticdome/ci-dry-run-summary.json
+          AGENTICDOME_MANIFEST_PATH: ${{ env.AGENTICDOME_WORKLOAD_PATH }}/.agenticdome/ci-dry-run-manifest.json
+          AGENTICDOME_UPLOAD_PATHS: ${{ env.AGENTICDOME_WORKLOAD_PATH }}/.agenticdome/ci-upload-artifacts.txt
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          workload = Path(os.environ["AGENTICDOME_WORKLOAD_PATH"])
+          summary = json.loads(Path(os.environ["AGENTICDOME_SUMMARY_PATH"]).read_text(encoding="utf-8"))
+          manifest = json.loads(Path(os.environ["AGENTICDOME_MANIFEST_PATH"]).read_text(encoding="utf-8"))
+          summary_artifacts = summary.get("artifacts") if isinstance(summary.get("artifacts"), dict) else {}
+          manifest_artifacts = manifest.get("artifacts") if isinstance(manifest.get("artifacts"), dict) else {}
+          ordered = [
+              "inspection",
+              "integration_plan",
+              "preview_patch",
+              "verification",
+              "canary_proof",
+              "report_manifest",
+              "summary",
+              "summary_markdown",
+              "ci_manifest",
+              "report",
+          ]
+          paths = []
+          for name in ordered:
+              relative = summary_artifacts.get(name)
+              if not isinstance(relative, str) or not relative:
+                  raise SystemExit("AgenticDome CI dry-run summary missing artifact path: " + name)
+              if name not in {"summary", "summary_markdown", "ci_manifest"}:
+                  entry = manifest_artifacts.get(name) if isinstance(manifest_artifacts.get(name), dict) else {}
+                  if entry.get("path") != relative or entry.get("exists") is not True:
+                      raise SystemExit("AgenticDome upload artifact is not present in the validated manifest: " + name)
+              target = workload / relative
+              if not target.is_file() or target.is_symlink():
+                  raise SystemExit("AgenticDome upload artifact file is missing: " + relative)
+              paths.append(target.as_posix())
+          output = Path(os.environ["AGENTICDOME_UPLOAD_PATHS"])
+          output.write_text("\n".join(paths) + "\n", encoding="utf-8")
+          PY
+      - name: Upload preview artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: agenticdome-integration-preview
+          if-no-files-found: warn
+          path: |
+            ${{ env.AGENTICDOME_WORKLOAD_PATH }}/agenticdome-inspection.json
+            ${{ env.AGENTICDOME_WORKLOAD_PATH }}/.agenticdome/integration-plan.json
+            ${{ env.AGENTICDOME_WORKLOAD_PATH }}/.agenticdome/scaffold/guided-integration.patch
+            ${{ env.AGENTICDOME_WORKLOAD_PATH }}/.agenticdome/verification.json
+            ${{ env.AGENTICDOME_WORKLOAD_PATH }}/.agenticdome/canary-proof.json
+            ${{ env.AGENTICDOME_WORKLOAD_PATH }}/.agenticdome/report-manifest.json
+            ${{ env.AGENTICDOME_WORKLOAD_PATH }}/.agenticdome/ci-dry-run-summary.json
+            ${{ env.AGENTICDOME_WORKLOAD_PATH }}/.agenticdome/ci-dry-run-summary.md
+            ${{ env.AGENTICDOME_WORKLOAD_PATH }}/.agenticdome/ci-dry-run-manifest.json
+            ${{ env.AGENTICDOME_WORKLOAD_PATH }}/.agenticdome/ci-upload-artifacts.txt
+            ${{ env.AGENTICDOME_WORKLOAD_PATH }}/AgenticDome_Integration.md
+      - name: Summary
+        run: |
+          echo "This workflow never commits, pushes, merges or deploys." >> "$GITHUB_STEP_SUMMARY"
+          echo "Set workflow_dispatch input open_review_pr=true only when you want AgenticDome Connect to open a review pull request." >> "$GITHUB_STEP_SUMMARY"
+      - name: Optional review pull request
+        if: github.event_name == 'workflow_dispatch' && inputs.open_review_pr == true
+        shell: bash
+        env:
+          AGENTICDOME_REPOSITORY_CONNECTION_UUID: ${{ vars.AGENTICDOME_REPOSITORY_CONNECTION_UUID }}
+          AGENTICDOME_WORKLOAD_NAME: ${{ vars.AGENTICDOME_WORKLOAD_NAME }}
+        run: |
+          if [ -z "${AGENTICDOME_REPOSITORY_CONNECTION_UUID:-}" ]; then
+            echo "Set repository variable AGENTICDOME_REPOSITORY_CONNECTION_UUID before opening a review pull request."
+            exit 1
+          fi
+          agenticdome --path "$AGENTICDOME_WORKLOAD_PATH" connect \
+            --repository-connection "$AGENTICDOME_REPOSITORY_CONNECTION_UUID" \
+            --workload-name "${AGENTICDOME_WORKLOAD_NAME:-agenticdome-ci-preview}" \
+            --environment staging \
+            --yes \
+            --no-browser \
+            --open-pr
+      - name: Fork pull request summary notice
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+        run: |
+          echo "AgenticDome pull request summary comment skipped for fork or cross-repository pull requests." >> "$GITHUB_STEP_SUMMARY"
+          echo "Download the agenticdome-integration-preview artifact for the full summary." >> "$GITHUB_STEP_SUMMARY"
+      - name: Pull request summary comment
+        if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const crypto = require('crypto');
+            const fs = require('fs');
+            const path = require('path');
+            const marker = '<!-- agenticdome-integration-preview -->';
+            const workloadPath = process.env.AGENTICDOME_WORKLOAD_PATH || '.';
+            const summaryJsonPath = path.join(workloadPath, '.agenticdome', 'ci-dry-run-summary.json');
+            const manifestPath = path.join(workloadPath, '.agenticdome', 'ci-dry-run-manifest.json');
+            const summaryJson = JSON.parse(fs.readFileSync(summaryJsonPath, 'utf8'));
+            const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+            const expectedSummaryPath = summaryJson.artifacts?.summary_markdown || '.agenticdome/ci-dry-run-summary.md';
+            const summaryPath = path.join(workloadPath, expectedSummaryPath);
+            const binding = manifest.summary_markdown_artifact || {};
+            if (binding.schema !== 'agenticdome.ci-dry-run-summary-markdown.v1') {
+              throw new Error('AgenticDome pull request summary markdown binding is missing');
+            }
+            if (binding.path !== expectedSummaryPath) {
+              throw new Error('AgenticDome pull request summary markdown path mismatch');
+            }
+            if (binding.source_upload !== false || binding.review_comment_binding !== true) {
+              throw new Error('AgenticDome pull request summary markdown is not review comment evidence');
+            }
+            const summaryBytes = fs.readFileSync(summaryPath);
+            const summaryDigest = crypto.createHash('sha256').update(summaryBytes).digest('hex');
+            if (summaryDigest !== binding.sha256) {
+              throw new Error('AgenticDome pull request summary markdown digest mismatch');
+            }
+            if (summaryBytes.length !== binding.bytes) {
+              throw new Error('AgenticDome pull request summary markdown size mismatch');
+            }
+            let summary = summaryBytes.toString('utf8');
+            const maxBodyChars = 60000;
+            if (summary.length > maxBodyChars) {
+              summary = `${summary.slice(0, maxBodyChars)}\n\n_Comment truncated. Download the agenticdome-integration-preview artifact for the full summary._\n`;
+            }
+            const body = `${marker}
+            ${summary}`;
+            const {owner, repo} = context.repo;
+            const issue_number = context.payload.pull_request.number;
+            const comments = await github.rest.issues.listComments({owner, repo, issue_number, per_page: 100});
+            const prior = comments.data.find((comment) => comment.body && comment.body.includes(marker));
+            if (prior) {
+              await github.rest.issues.updateComment({owner, repo, comment_id: prior.id, body});
+            } else {
+              await github.rest.issues.createComment({owner, repo, issue_number, body});
+            }

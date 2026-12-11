@@ -49,11 +49,22 @@ PUBLISHED_AGENTICDOME_PACKAGES: Dict[str, Dict[str, str]] = {
     if isinstance(row, dict)
 }
 
+
+def _local_python_sdk_version() -> str:
+    pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    try:
+        match = re.search(r'(?m)^version\s*=\s*"([^"]+)"', pyproject.read_text(encoding="utf-8"))
+    except OSError:
+        match = None
+    return match.group(1) if match else str(_CATALOG_SNAPSHOT["python_sdk_version"])
+
+
 # Prepared artifacts are kept separate from registry-verified published releases.
 RELEASE_CANDIDATE_PACKAGES = {}
-if _CATALOG_SNAPSHOT["python_sdk_version"] != PUBLISHED_AGENTICDOME_PACKAGES["agenticdome-python-sdk"]["version"]:
+_LOCAL_PYTHON_SDK_VERSION = _local_python_sdk_version()
+if _LOCAL_PYTHON_SDK_VERSION != PUBLISHED_AGENTICDOME_PACKAGES["agenticdome-python-sdk"]["version"]:
     RELEASE_CANDIDATE_PACKAGES["agenticdome-python-sdk"] = {
-        "version": _CATALOG_SNAPSHOT["python_sdk_version"], "status": "unpublished",
+        "version": _LOCAL_PYTHON_SDK_VERSION, "status": "unpublished",
     }
 
 
@@ -269,7 +280,7 @@ FRAMEWORK_HOOK_CATALOG: Dict[str, Dict[str, Any]] = {
         "agenticdome_sdk.integrations.aws_bedrock",
         "AgenticDomeAWSBedrockFirewall",
         ["converse_securely", "wrap_tool_handler", "wrap_action_group_lambda"],
-        packages={"boto3": {"min":"1.43.54","max":"1.44.18"}},
+        packages={"boto3": {"min":"1.43.25","max":"1.44.18"}},
         native_modules=[{"module": "boto3", "attrs": ["client"]}],
         native_smoke={"module": "agenticdome_sdk.integrations.aws_bedrock", "call": "wrap_tool_handler"},
         docs="docs/frameworks/aws-bedrock.md",

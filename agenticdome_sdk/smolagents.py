@@ -468,6 +468,76 @@ def attach_firewall(agent: Any, *, firewall: Optional[AgenticDomeSmolagentsFirew
     return (firewall or AgenticDomeSmolagentsFirewall()).attach_firewall(agent, **kwargs)
 
 
+def _authorize_canary_tool_call(
+    firewall: AgenticDomeSmolagentsFirewall,
+    *,
+    tool_name: str,
+    tool_args: Dict[str, Any],
+    agent_id: str,
+    session_id: str,
+    policy_context: Optional[Dict[str, Any]],
+    handler: Callable[[], Any],
+    workload_uuid: Optional[str] = None,
+) -> Any:
+    decision = firewall.authorize_direct_tool_call(
+        session_id=session_id,
+        agent_id=agent_id,
+        tool_name=tool_name,
+        tool_args=tool_args,
+        text=f"[smolagents canary] {agent_id} calls {tool_name}",
+        tool_platform="python",
+        policy_context=policy_context,
+        workload_uuid=workload_uuid,
+    )
+    firewall.sanitized_args(decision, tool_args)
+    return handler()
+
+
+def canary_dispatcher(module: Any = None, target: Any = None) -> tuple[str, Callable[..., Any]]:
+    del module, target
+    framework_path = "agenticdome_sdk.smolagents.AgenticDomeSmolagentsFirewall.authorize_tool_call"
+
+    def dispatch(
+        *,
+        tool_name: str,
+        tool_args: Dict[str, Any],
+        agent_id: str,
+        session_id: str,
+        request_purpose: str,
+        policy_context: Dict[str, Any],
+        handler: Callable[[], Any],
+        client: AgenticDomeClient,
+        workload_uuid: Optional[str] = None,
+    ) -> Any:
+        from .generic_python import AgenticDomeActionDenied
+
+        context = {**dict(policy_context or {}), "request_purpose": request_purpose or "agenticdome_first_block_canary"}
+        config = FirewallConfig(
+            api_base=str(getattr(client, "api_base", "") or "").rstrip("/"),
+            api_key=str(getattr(client, "api_key", "") or ""),
+            tenant_id=str(getattr(client, "tenant_id", "") or ""),
+            fail_closed=True,
+            retry_attempts=1,
+            report_incidents=False,
+        )
+        firewall = AgenticDomeSmolagentsFirewall(config=config, client=client, token_store=None)
+        try:
+            return _authorize_canary_tool_call(
+                firewall,
+                tool_name=tool_name,
+                tool_args=dict(tool_args or {}),
+                agent_id=agent_id,
+                session_id=session_id,
+                policy_context=context,
+                handler=handler,
+                workload_uuid=workload_uuid,
+            )
+        except SmolagentsFirewallDenied as exc:
+            raise AgenticDomeActionDenied("AgenticDome blocked smolagents canary tool") from exc
+
+    return framework_path, dispatch
+
+
 __all__ = [
     "FirewallConfig",
     "load_config",
@@ -485,4 +555,5 @@ __all__ = [
     "SecureManagedAgent",
     "AgenticDomeSmolagentsFirewall",
     "attach_firewall",
+    "canary_dispatcher",
 ]

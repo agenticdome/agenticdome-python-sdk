@@ -9,6 +9,7 @@ import logging
 import os
 import time
 import uuid
+from contextvars import ContextVar
 from dataclasses import dataclass
 from inspect import isawaitable
 from threading import Lock
@@ -16,6 +17,9 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from agenticdome_sdk.client import AgenticDomeClient
 from agenticdome_sdk._mode import credentials_or_local_sim
+
+_manual_retrieval = ContextVar("agenticdome_llamaindex_manual_retrieval", default=False)
+_manual_query = ContextVar("agenticdome_llamaindex_manual_query", default=None)
 
 try:
     from agenticdome_sdk.exceptions import AgenticDomeHTTPError
@@ -529,6 +533,9 @@ class AgenticDomeLlamaIndexFirewall:
         session_id: Optional[str] = None,
         text: Optional[str] = None,
         tool_platform: Optional[str] = None,
+        request_purpose: str = "llamaindex.tool_execution",
+        policy_context: Optional[Dict[str, Any]] = None,
+        workload_uuid: Optional[str] = None,
     ) -> Dict[str, Any]:
         effective_agent_id = agent_id or self.config.default_agent_id
         effective_session_id = self._session_id(session_id)
@@ -549,9 +556,11 @@ class AgenticDomeLlamaIndexFirewall:
                 policy_context=self._policy_context(
                     agent_id=effective_agent_id,
                     session_id=effective_session_id,
-                    request_purpose="llamaindex.tool_execution",
-                    extra={"tool_name": tool_name, "tool_platform": effective_tool_platform},
+                    request_purpose=request_purpose,
+                    extra={**(policy_context or {}), "tool_name": tool_name, "tool_platform": effective_tool_platform},
                 ),
+                request_purpose=request_purpose,
+                workload_uuid=workload_uuid,
             )
             if self._is_blocked(response):
                 reason = self._reason(response)
@@ -752,10 +761,14 @@ class AgenticDomeLlamaIndexFirewall:
         **kwargs: Any,
     ) -> Any:
         await self.screen_input(text=query_text, agent_id=agent_id, session_id=session_id)
-        result = query_callable(query_text, *(query_args or ()), **kwargs)
-        if isawaitable(result):
-            result = await result
         should_sanitize = self.config.sanitize_query_output if sanitize_output is None else sanitize_output
+        token = _manual_query.set((query_text, should_sanitize))
+        try:
+            result = query_callable(query_text, *(query_args or ()), **kwargs)
+            if isawaitable(result):
+                result = await result
+        finally:
+            _manual_query.reset(token)
         if not should_sanitize:
             return result
         text = self._serialize_for_review(result)
@@ -849,14 +862,22 @@ class AgenticDomeLlamaIndexFirewall:
                 return getattr(retriever, name)
 
             def retrieve(self, query: Any, *args: Any, **kwargs: Any) -> Any:
-                result = retriever.retrieve(query, *args, **kwargs)
+                token = _manual_retrieval.set(True)
+                try:
+                    result = retriever.retrieve(query, *args, **kwargs)
+                finally:
+                    _manual_retrieval.reset(token)
                 return firewall._run_sync(firewall.sanitize_retrieval_result(retrieval_result=result, agent_id=agent_id, session_id=session_id))
 
             async def aretrieve(self, query: Any, *args: Any, **kwargs: Any) -> Any:
                 callable_ = getattr(retriever, "aretrieve", retriever.retrieve)
-                result = callable_(query, *args, **kwargs)
-                if isawaitable(result):
-                    result = await result
+                token = _manual_retrieval.set(True)
+                try:
+                    result = callable_(query, *args, **kwargs)
+                    if isawaitable(result):
+                        result = await result
+                finally:
+                    _manual_retrieval.reset(token)
                 return await firewall.sanitize_retrieval_result(retrieval_result=result, agent_id=agent_id, session_id=session_id)
 
         return SecureRetriever()

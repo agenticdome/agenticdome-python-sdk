@@ -404,6 +404,61 @@ class AgenticDomeClaudeFirewall(FrameworkFirewallBase):
         return decorator
 
 
+def canary_dispatcher(module: Any = None, target: Any = None) -> tuple[str, Callable[..., Any]]:
+    del module, target
+    framework_path = "agenticdome_sdk.claude.AgenticDomeClaudeFirewall.authorize_direct_tool_call"
+
+    def dispatch(
+        *,
+        tool_name: str,
+        tool_args: Dict[str, Any],
+        agent_id: str,
+        session_id: str,
+        request_purpose: str,
+        policy_context: Dict[str, Any],
+        handler: Callable[[], Any],
+        client: AgenticDomeClient,
+        workload_uuid: Optional[str] = None,
+    ) -> Any:
+        from .generic_python import AgenticDomeActionDenied
+
+        context = {
+            **dict(policy_context or {}),
+            "request_purpose": "claude_agent_sdk_tool_call",
+        }
+        config = FirewallConfig(
+            api_base=str(getattr(client, "api_base", "") or "").rstrip("/"),
+            api_key=str(getattr(client, "api_key", "") or ""),
+            tenant_id=str(getattr(client, "tenant_id", "") or ""),
+            fail_closed=True,
+            retry_attempts=1,
+            audit_logging=False,
+            otel_enabled=False,
+            report_incidents=False,
+        )
+        firewall = AgenticDomeClaudeFirewall(
+            config=config,
+            client=client,
+            token_store=InMemoryDecisionTokenStore(config.tenant_id),
+        )
+        try:
+            firewall.authorize_direct_tool_call(
+                session_id=session_id,
+                agent_id=agent_id,
+                tool_name=tool_name,
+                tool_args=dict(tool_args or {}),
+                text=f"[Claude Agent SDK canary] {agent_id} calls {tool_name}",
+                tool_platform="claude_agent_sdk",
+                policy_context=context,
+                workload_uuid=workload_uuid,
+            )
+        except ClaudeFirewallDenied as exc:
+            raise AgenticDomeActionDenied("AgenticDome blocked Claude Agent SDK canary tool") from exc
+        return handler()
+
+    return framework_path, dispatch
+
+
 __all__ = [
     "FirewallConfig",
     "load_config",
@@ -417,4 +472,5 @@ __all__ = [
     "InMemoryDecisionTokenStore",
     "RedisDecisionTokenStore",
     "AgenticDomeClaudeFirewall",
+    "canary_dispatcher",
 ]

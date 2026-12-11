@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional, Sequence, Tuple
@@ -26,8 +27,33 @@ _ADAPTERS = frozenset({
     "crewai", "pydantic", "langgraph", "microsoft_agent_framework",
     "autogen", "microsoft_ai_foundry", "openai_agents", "claude",
     "smolagents", "agno", "google_adk", "llamaindex", "aws_bedrock",
-    "mcp_host", "generic_python", "_framework_firewall",
+    "mcp_host", "generic_python", "_auto_autogen", "_framework_firewall",
 })
+_CLIENT_TRANSPORT = ContextVar("agenticdome_action_proof_client_transport", default=None)
+_GUARDRAIL_INVOCATION = ContextVar("agenticdome_action_proof_guardrail_invocation", default=None)
+
+
+def begin_guardrail_invocation(client: Any) -> Any:
+    """Scope SDK transport proof to one real guardrail_validate invocation."""
+    if not os.environ.get("AGENTICDOME_ACTION_PROOF_FILE"):
+        return None
+    _CLIENT_TRANSPORT.set(None)
+    return _GUARDRAIL_INVOCATION.set({"client_id": id(client), "nonce": object()})
+
+
+def end_guardrail_invocation(token: Any) -> None:
+    if token is None:
+        return
+    _CLIENT_TRANSPORT.set(None)
+    try:
+        _GUARDRAIL_INVOCATION.reset(token)
+    except (LookupError, ValueError):
+        _GUARDRAIL_INVOCATION.set(None)
+
+
+def clear_client_transport_marker() -> None:
+    if os.environ.get("AGENTICDOME_ACTION_PROOF_FILE"):
+        _CLIENT_TRANSPORT.set(None)
 
 
 def _hook_frame() -> Tuple[str, str]:
@@ -47,13 +73,83 @@ def _hook_frame() -> Tuple[str, str]:
     return generic
 
 
+def _guardrail_validate_client_id() -> Optional[int]:
+    frame = sys._getframe(2)
+    try:
+        try:
+            from .client import AgenticDomeClient
+
+            expected_code = getattr(AgenticDomeClient.guardrail_validate, "__code__", None)
+        except Exception:
+            return False
+        while frame:
+            if (
+                frame.f_globals.get("__name__") == "agenticdome_sdk.client"
+                and frame.f_code.co_name == "guardrail_validate"
+                and expected_code is not None
+                and frame.f_code is expected_code
+                and isinstance(frame.f_locals.get("self"), AgenticDomeClient)
+            ):
+                return id(frame.f_locals["self"])
+            frame = frame.f_back
+    finally:
+        del frame
+    return None
+
+
+def mark_client_transport(*, client: Any, method: str, path: str, request_body: Optional[Dict[str, Any]]) -> None:
+    """Record a redacted marker that the SDK client transport actually ran."""
+    if not os.environ.get("AGENTICDOME_ACTION_PROOF_FILE"):
+        return
+    invocation = _GUARDRAIL_INVOCATION.get()
+    if not isinstance(invocation, dict) or invocation.get("client_id") != id(client):
+        return
+    shape = _canary_request_shape(request_body, request_path=path)
+    if shape is None:
+        return
+    _CLIENT_TRANSPORT.set({
+        "client_id": id(client),
+        "guardrail_nonce": invocation.get("nonce"),
+        "method": str(method or "").upper(),
+        "path": str(path or ""),
+        "request_shape": shape,
+    })
+
+
+def _consume_client_transport(*, client_id: Optional[int], method: str, path: str,
+                              request_body: Optional[Dict[str, Any]]) -> bool:
+    marker = _CLIENT_TRANSPORT.get()
+    if not isinstance(marker, dict) or client_id is None:
+        return False
+    invocation = _GUARDRAIL_INVOCATION.get()
+    if not isinstance(invocation, dict):
+        _CLIENT_TRANSPORT.set(None)
+        return False
+    expected_shape = _canary_request_shape(request_body, request_path=path)
+    if expected_shape is None:
+        _CLIENT_TRANSPORT.set(None)
+        return False
+    if (
+        marker.get("client_id") == client_id
+        and invocation.get("client_id") == client_id
+        and marker.get("guardrail_nonce") is invocation.get("nonce")
+        and marker.get("method") == str(method or "").upper()
+        and marker.get("path") == path
+        and marker.get("request_shape") == expected_shape
+    ):
+        _CLIENT_TRANSPORT.set(None)
+        return True
+    _CLIENT_TRANSPORT.set(None)
+    return False
+
+
 def _append_event(event: Dict[str, Any]) -> None:
     path = os.environ.get("AGENTICDOME_ACTION_PROOF_FILE", "")
     if not path or not os.path.isabs(path):
         return
     event = {"schema": "agenticdome.action-path-event.v1", **event}
     encoded = (json.dumps(event, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
-    if len(encoded) > 2048:
+    if len(encoded) > 4096:
         return
     flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT
     if hasattr(os, "O_NOFOLLOW"):
@@ -72,8 +168,153 @@ def _append_event(event: Dict[str, Any]) -> None:
         return
 
 
+def _canary_run_id_sha256(value: Any) -> Optional[str]:
+    run_id = str(value or "")
+    if not re.fullmatch(r"[A-Za-z0-9._:-]{16,160}", run_id):
+        return None
+    return hashlib.sha256(run_id.encode("utf-8")).hexdigest()
+
+
+def _current_canary_run_binding() -> Dict[str, str]:
+    digest = _canary_run_id_sha256(os.environ.get("AGENTICDOME_CANARY_RUN_ID"))
+    return {"canary_run_id_sha256": digest} if digest else {}
+
+
+def _canary_policy_marker(policy_context: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    if not isinstance(policy_context, dict) or policy_context.get("agenticdome_canary") is not True:
+        return None
+    rule_id = str(policy_context.get("canary_rule_id") or "")
+    if not re.fullmatch(r"[A-Za-z0-9._:-]{1,120}", rule_id):
+        rule_id = ""
+    marker = {
+        "agenticdome_canary": True,
+        "canary_rule_id": rule_id,
+    }
+    case = str(policy_context.get("canary_case") or "")
+    if re.fullmatch(r"(blocked|allowed)", case):
+        marker["canary_case"] = case
+    purpose = str(policy_context.get("request_purpose") or "")
+    if purpose == "agenticdome_first_block_canary" or purpose.endswith("_tool_call"):
+        marker["request_purpose"] = purpose
+    run_digest = _canary_run_id_sha256(policy_context.get("canary_run_id"))
+    if run_digest:
+        marker["canary_run_id_sha256"] = run_digest
+    hook_report_sha256 = str(policy_context.get("hook_report_sha256") or "")
+    if re.fullmatch(r"[0-9a-f]{64}", hook_report_sha256):
+        marker["hook_report_sha256"] = hook_report_sha256
+    for key in (
+        "immutable_builtin_policy",
+        "exclude_from_protection_score",
+        "exclude_from_block_rate_metrics",
+        "exclude_from_siem_stream",
+        "exclude_from_exercise_statistics",
+    ):
+        marker[key] = policy_context.get(key) is True
+    return marker
+
+
+def _canary_request_shape(request_body: Optional[Dict[str, Any]], *, request_path: Optional[str]) -> Optional[Dict[str, Any]]:
+    if not isinstance(request_body, dict):
+        return None
+    policy_context = request_body.get("policy_context")
+    marker = _canary_policy_marker(policy_context if isinstance(policy_context, dict) else None)
+    if marker is None:
+        return None
+    tool_args = request_body.get("tool_args")
+    case = str((tool_args or {}).get("case") or "") if isinstance(tool_args, dict) else ""
+    shape = {
+        "method": "POST",
+        "path": request_path if request_path == "/tools/guardrail/validate" else "",
+        "tool_name": str(request_body.get("tool_name") or "")[:160],
+        "direction": str(request_body.get("direction") or "")[:24],
+        "platform": str(request_body.get("platform") or "")[:80],
+        "request_purpose": str(request_body.get("request_purpose") or marker.get("request_purpose") or "")[:80],
+        "canary_case": case if re.fullmatch(r"(blocked|allowed)", case) else "",
+        "agent_id_present": bool(str(request_body.get("agent_id") or "").strip()),
+        "session_id_present": bool(str(request_body.get("session_id") or "").strip()),
+        "workload_uuid_present": bool(str(request_body.get("workload_uuid") or "").strip()),
+        "policy_context_present": True,
+    }
+    shape["canary_exclusions"] = {
+        "immutable_builtin_policy": marker.get("immutable_builtin_policy") is True,
+        "exclude_from_protection_score": marker.get("exclude_from_protection_score") is True,
+        "exclude_from_block_rate_metrics": marker.get("exclude_from_block_rate_metrics") is True,
+        "exclude_from_siem_stream": marker.get("exclude_from_siem_stream") is True,
+        "exclude_from_exercise_statistics": marker.get("exclude_from_exercise_statistics") is True,
+    }
+    return shape
+
+
+def _runtime_canary_rule_ack(
+    response: Dict[str, Any],
+    policy_context: Optional[Dict[str, Any]],
+    expected_tenant_id: Optional[Any] = None,
+) -> Optional[Dict[str, Any]]:
+    """Return a source-free acknowledgement that the runtime used its canary rule."""
+    marker = _canary_policy_marker(policy_context)
+    if marker is None or not isinstance(response, dict):
+        return None
+    envelope = response.get("result") if isinstance(response.get("result"), dict) else response
+    if not isinstance(envelope, dict):
+        return None
+    context = envelope.get("context")
+    if not isinstance(context, dict):
+        context = response.get("context")
+    if not isinstance(context, dict):
+        return None
+    rule_id = str(context.get("canary_rule_id") or "")
+    case = str(context.get("canary_case") or "")
+    scope = str(context.get("policy_scope") or "")
+    mutation = str(context.get("policy_mutation") or "")
+    canary_tool = str(context.get("canary_tool") or "")
+    tenant_id = str(context.get("tenant_id") or "").strip()
+    expected_tenant = str(expected_tenant_id or "").strip()
+    runtime_run_digest = _canary_run_id_sha256(context.get("canary_run_id"))
+    expected_run_digest = str(marker.get("canary_run_id_sha256") or "")
+    if (
+        context.get("type") != "first_block_canary"
+        or rule_id != marker.get("canary_rule_id")
+        or case != marker.get("canary_case")
+        or canary_tool != "agenticdome.canary.transfer_funds"
+        or scope != "built_in_canary_tool_only"
+        or mutation != "none"
+        or not expected_tenant
+        or tenant_id != expected_tenant
+        or not runtime_run_digest
+        or runtime_run_digest != expected_run_digest
+    ):
+        return None
+    ack = {
+        "type": "first_block_canary",
+        "canary_tool": canary_tool[:160],
+        "canary_rule_id": rule_id[:120],
+        "canary_case": case[:24],
+        "canary_run_id_sha256": runtime_run_digest,
+        "tenant_id_sha256": hashlib.sha256(tenant_id.encode("utf-8")).hexdigest(),
+        "policy_scope": scope,
+        "policy_mutation": mutation,
+        "exclude_from_protection_score": context.get("exclude_from_protection_score") is True,
+        "exclude_from_block_rate_metrics": context.get("exclude_from_block_rate_metrics") is True,
+        "exclude_from_siem_stream": context.get("exclude_from_siem_stream") is True,
+        "exclude_from_exercise_statistics": context.get("exclude_from_exercise_statistics") is True,
+    }
+    if all(ack[key] is True for key in (
+        "exclude_from_protection_score",
+        "exclude_from_block_rate_metrics",
+        "exclude_from_siem_stream",
+        "exclude_from_exercise_statistics",
+    )):
+        return ack
+    return None
+
+
 def record_policy_decision(*, tool_name: Optional[str], platform: Optional[str],
-                           direction: str, response: Dict[str, Any], live: bool) -> None:
+                           direction: str, response: Dict[str, Any], live: bool,
+                           policy_context: Optional[Dict[str, Any]] = None,
+                           tenant_id: Optional[Any] = None,
+                           client_method: Optional[str] = None,
+                           request_path: Optional[str] = None,
+                           request_body: Optional[Dict[str, Any]] = None) -> None:
     """Record no prompt, arguments, identity, token, or raw response."""
     if not os.environ.get("AGENTICDOME_ACTION_PROOF_FILE") or not tool_name:
         return
@@ -81,13 +322,43 @@ def record_policy_decision(*, tool_name: Optional[str], platform: Optional[str],
     envelope = response.get("result") if isinstance(response.get("result"), dict) else response
     verdict = str(envelope.get("verdict") or envelope.get("decision") or "UNKNOWN").upper()
     decision_id = str(envelope.get("decision_id") or response.get("decision_id") or "")
-    _append_event({
+    event = {
         "kind": "policy_decision", "tool_name": str(tool_name)[:160],
         "platform": str(platform or "")[:80], "direction": str(direction)[:24],
         "verdict": verdict if verdict in {"ALLOWED", "BLOCKED", "REDACTED"} else "UNKNOWN",
         "live": bool(live), "hook_module": module, "hook_function": function,
         "decision_id": decision_id if re.fullmatch(r"[A-Za-z0-9._:-]{1,100}", decision_id) else "",
-    })
+    }
+    sdk_client_id = _guardrail_validate_client_id()
+    sdk_client_boundary = sdk_client_id is not None
+    sdk_transport_boundary = _consume_client_transport(
+        client_id=sdk_client_id,
+        method="POST",
+        path=request_path or "",
+        request_body=request_body,
+    )
+    if (
+        sdk_client_boundary
+        and sdk_transport_boundary
+        and client_method == "AgenticDomeClient.guardrail_validate"
+    ):
+        event["client_method"] = client_method
+        event["client_transport"] = "AgenticDomeClient._request"
+    if sdk_client_boundary and sdk_transport_boundary and request_path == "/tools/guardrail/validate":
+        event["request_path"] = request_path
+    canary_policy = _canary_policy_marker(policy_context)
+    if canary_policy is not None:
+        event["canary_policy"] = canary_policy
+        request_shape = _canary_request_shape(
+            request_body,
+            request_path=request_path if sdk_client_boundary and sdk_transport_boundary else None,
+        )
+        if request_shape is not None:
+            event["request_shape"] = request_shape
+        runtime_rule = _runtime_canary_rule_ack(response, policy_context, tenant_id)
+        if runtime_rule is not None:
+            event["runtime_canary_rule"] = runtime_rule
+    _append_event(event)
 
 
 class ExecutionSpy:
@@ -104,14 +375,14 @@ class ExecutionSpy:
             @functools.wraps(handler)
             async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
                 self.calls += 1
-                _append_event({"kind": "handler_attempt", "tool_name": self.tool_name})
+                _append_event({"kind": "handler_attempt", "tool_name": self.tool_name, **_current_canary_run_binding()})
                 return await handler(*args, **kwargs)
             return async_wrapper
 
         @functools.wraps(handler)
         def sync_wrapper(*args: Any, **kwargs: Any) -> Any:
             self.calls += 1
-            _append_event({"kind": "handler_attempt", "tool_name": self.tool_name})
+            _append_event({"kind": "handler_attempt", "tool_name": self.tool_name, **_current_canary_run_binding()})
             return handler(*args, **kwargs)
         return sync_wrapper
 
@@ -120,7 +391,12 @@ class ExecutionSpy:
             raise ValueError("expected must be a non-negative integer")
         if self.calls != expected:
             raise AssertionError(f"Expected {expected} handler calls; observed {self.calls}")
-        _append_event({"kind": "handler_assertion", "tool_name": self.tool_name, "calls": self.calls})
+        _append_event({
+            "kind": "handler_assertion",
+            "tool_name": self.tool_name,
+            "calls": self.calls,
+            **_current_canary_run_binding(),
+        })
 
 
 def run_action_path_test(root: Path, *, tool_name: str, expected_verdict: str,

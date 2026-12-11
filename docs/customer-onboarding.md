@@ -1,8 +1,10 @@
-# Customer onboarding: a simple path from code to protected runtime
+# Customer onboarding: a simple path from code to evidence-backed runtime protection
 
 Start in **Customer Control Panel → Activate Action Firewall → Core
 Config**. Core Config confirms the common foundation—subscription, assigned
-runtime and Runtime/SDK key—then asks which outcomes you want:
+runtime and the browser-approved or federated identity path—then asks which
+outcomes you want. A Runtime/SDK key remains available for legacy deployments,
+but it is not the recommended starting point:
 
 - **Developer Integration** for Python, TypeScript, MCP, agent-framework or
   custom application code;
@@ -25,8 +27,8 @@ screen or operator silently controls all three.
 | Customer repository and CI | Customer developer | Local source parsing, framework discovery, source-free IR generation, generated patch review and application tests. Source is not uploaded by the CLI. |
 | Customer Control Panel | Customer tenant administrator | Core Config pathway choice, business purpose, sensitive-tool inventory, managed-region or sovereign request, secret-free inspection evidence and tenant-scoped runtime verification. |
 | AgenticDome Admin | AgenticDome platform operator | Managed sidecar allocation, sovereign provisioning coordination, configuration propagation, fleet health and operational exceptions. |
-| SDK Harness | AgenticDome release operator | Full SDK/framework release certification and package publication. This is not exposed as a customer deployment control. |
-| Assigned sidecar and private Copilot Core | AgenticDome security boundary | Tenant/scoped-key proof, rate limiting, signed hook-catalog binding, private flow/dominance/bypass reasoning and signed-plan verification. The reasoning code is not shipped in the public SDK or sidecar image. |
+| SDK Harness | AgenticDome release operator | Full SDK/framework release qualification and package publication. This is not exposed as a customer deployment control. |
+| Assigned sidecar and private Copilot Core | AgenticDome security boundary | Browser-approved or scoped-key proof, rate limiting, signed hook-catalog binding, private flow/dominance/bypass reasoning and signed-plan verification. The reasoning code is not shipped in the public SDK or sidecar image. |
 
 Customers cannot change tenant-to-sidecar assignments from onboarding. An
 AgenticDome operator fulfils a managed-region request in Runtime Sidecars. For
@@ -34,9 +36,152 @@ a sovereign deployment, the customer infrastructure team supplies the agreed
 customer environment and AgenticDome records and verifies the provisioned
 runtime before activation.
 
+## Recommended SDK path
+
+For a registered workload, the checklist starts with the no-source-edit path:
+
+```bash
+pip install agenticdome-python-sdk
+agenticdome login
+agenticdome run -- python app.py
+```
+
+Replace `python app.py` with the command that starts the workload. Then run
+`agenticdome status` and review the hook report. A hook report confirms attachment only.
+A real tool decision, canary proof or retained runtime verdict is
+required before the portal labels a decision path proven.
+Zero-code setup covers supported automatic hooks and routed Gateway traffic; plain custom tool functions still need a reviewed decorator or Gateway route.
+When an operator needs an explicit workload-bound credential, use
+`agenticdome login --scope workload:login --workload <workload-uuid>` for the
+same workload. The scoped login is connection and identity evidence only; it
+does not replace hook, runtime decision or canary proof evidence.
+
+## Recommended Gateway path
+
+Use the Gateway when MCP, API, GraphQL or A2A calls can be routed through an
+assigned sidecar without adding SDK hooks inside the application process:
+
+```bash
+agenticdome login
+agenticdome gateway up
+```
+
+The console checklist then waits for a signed sidecar heartbeat, caller identity
+evidence, a reviewed route, one forwarded request and a retained Gateway
+decision. The Gateway self-test proves the sidecar decision path, not every customer route.
+Each customer route still needs its own traffic and enforcement
+evidence before the portal can call that route proven or enforcing. Runtime API keys remain
+available for legacy clients that cannot send approved workload identity yet.
+The keyless path removes copied keys from the recommended setup; a retained legacy credential is fallback identity evidence, not proof that a route or SDK hook is protected.
+For a Gateway deployment session that should only enrol a sidecar, use
+`agenticdome login --scope gateway:deploy` before `agenticdome gateway up`.
+That scoped login proves deployment intent for the assigned tenant; route
+traffic, Gateway decisions and self-test proof remain separate evidence rows.
+Route drafts, stable route URLs and discovery records are planning evidence
+until a reviewed route record, forwarded request and Gateway decision are
+retained for the exact route.
+
+## Unified evidence checklist
+
+The onboarding page shows SDK and Gateway as two connection methods for the
+same Action Firewall. Use the SDK checklist for evidence produced inside the
+application process. Use the Gateway checklist for evidence produced by routed
+MCP, API, GraphQL or A2A traffic. A customer may use both, but evidence from
+one path does not satisfy the other.
+
+Each checklist row has one next action and one evidence source:
+
+| Checklist row | Evidence required before it is complete |
+|---|---|
+| Connected | Browser-approved login, federation, or assigned runtime evidence for the selected path. |
+| Identity verified / Identity set | Workload proof or caller identity evidence. API-key fallback is recorded separately. |
+| Hooks active | A startup hook report for the SDK path. |
+| Tools observed | Retained SDK runtime decision telemetry for one or more real tool calls. Static boundary counts are planning evidence only. |
+| Gateway deployed and healthy | A signed sidecar heartbeat for the Gateway path. |
+| First route created | A reviewed Gateway route record. A draft, stable URL or discovery record does not complete this row. |
+| Traffic reaching Gateway | Forwarding evidence from a request sent through the exact route. A route draft or URL is not traffic evidence. |
+| First decision | A retained runtime or Gateway decision from the real workload or route. Offline simulator, preview and static evidence do not complete this row. |
+| Decision path proven | A signed SDK canary proof or Gateway self-test proof for that path. |
+| First real tool or route enforced | Replay, canary and human approval evidence for that exact tool or route. |
+
+The checklist panel gives Ask Abi the next evidence-backed step to discuss.
+The page also shows the current SDK and Gateway next steps near the track choice,
+so a mixed deployment does not hide which path is waiting for evidence.
+Failed SDK canary or Gateway self-test evidence appears there as an issue, not
+as an ordinary setup step, and the row keeps the evidence boundary visible.
+Do not label this path protected, proven or enforcing until the failed evidence is resolved and replaced by retained passing evidence.
+When retained Gateway route evidence includes an inspection level, the Traffic
+reaching Gateway row carries that level into the next-step guidance. Full action
+check can support argument-aware route review; destination control only can
+support host, port, SNI when supplied and identity review, not request-body or
+tool-argument inspection.
+Stage 3-7 and G2-G5 contracts remain provisional until retained evidence is
+present for the exact SDK workload or Gateway route.
+Stage 0 baseline is the comparison point for full gate failures. Stage 1,
+Stage 2 and G1 reports are in progress unless their retained evidence is
+present.
+Abi uses the existing onboarding topic, activation snapshot and approval-flow
+guidance; it does not deploy a Gateway, edit customer code, change CI, enforce
+a tool or route, relax policy or bypass the existing approval flows.
+
+The page also includes an evidence-review disclosure before the advanced paths.
+Use it as the claim boundary before rollout:
+
+| Path | Artifact family | What it can support | What it does not prove |
+|---|---|---|---|
+| SDK | Startup hook report | Which supported SDK entry points attached or were skipped. | A real runtime decision, block proof or enforcement rollout. |
+| SDK | Discovered action paths | Planning which tools or boundaries need traffic and tests. | The Tools observed row; that needs retained runtime decision telemetry. |
+| SDK | Runtime decision and signed proof | The real workload path reached the decision engine, and a canary or equivalent proof verified. | Offline simulator or static preview evidence; the First decision row needs retained real-runtime decision evidence. |
+| SDK | Replay, canary and manager approval evidence | The exact real tool is eligible to be labelled enforcing. | Any other tool or route that has not gone through the same flow. |
+| Gateway | Signed sidecar heartbeat | The assigned sidecar is deployed and reporting for the tenant. | Customer route traffic or a customer route decision. |
+| Gateway | Route record | A reviewed route exists for the selected Gateway sidecar. | Forwarded traffic or a Gateway decision. Route drafts, stable URLs and discovery records are planning evidence only. |
+| Gateway | Forwarding, decision and self-test evidence | A route received traffic, and the Gateway decision path is proven for the sidecar self-test. | Proof that every customer route is proven. A route draft, stable URL or discovery record is not traffic or decision evidence. |
+| Gateway | Route replay, canary and manager approval evidence | The exact route is eligible to be labelled enforcing. | SDK hook coverage or SDK tool enforcement. |
+
+Enforcement requires replay, canary and manager approval evidence.
+
+The evidence handoff disclosure is the operator-facing bundle for rollout and
+Abi review. For the SDK, keep connection and identity evidence, the startup hook
+report, retained real runtime decisions, canary proof and exact-tool approval
+evidence together. For the Gateway, keep the signed sidecar heartbeat, caller
+identity, route record, forwarded request, Gateway decision, self-test proof and
+exact-route approval evidence together. Do not reuse one bundle for the other
+connection method, and do not treat setup receipts as protected, proven or
+enforcing labels.
+
+## Discovery source boundary
+
+Discovery can start the same checklist from inventory evidence. Shipped sources
+include Bedrock and AgentCore, Foundry, Vertex AI, Copilot Studio, Agentforce,
+ServiceNow, Entra, Defender, the laptop collector and eBPF observations.
+Treat those records as a way to choose an SDK, Gateway or platform rollout path.
+They do not prove protection until the selected connection method records
+runtime action evidence on the real workload or route.
+
+## Related guides
+
+Use these guides for the advanced paths behind the unified checklist:
+
+The platform rollout guide covers Kubernetes, Lambda, Docker and Compose, Cloud
+Run and Azure Functions as evidence-bound rollout recipes. The coding assistant
+and CI guide keeps generated changes on a review branch, uses OIDC federation
+where the CI system supports it, and follows the rule: never push, merge or deploy.
+
+| Guide | When to use it |
+|---|---|
+| [Workload federation](workload-federation.md) | Configure keyless runtime identity for SDK workloads, Gateway sidecars and Gateway callers. |
+| [Platform rollout](platform-rollout.md) | Roll out `agenticdome run` semantics through Kubernetes, Lambda, Docker, Cloud Run or Azure Functions recipes. |
+| [Kubernetes rollout](platforms/kubernetes.md) | Use namespace or workload labels to attach `agenticdome run` semantics with observe mode and projected service-account identity. |
+| [AWS Lambda rollout](platforms/aws-lambda.md) | Use the wrapper layer with IAM-role federation, proof boundaries and observe-first evidence review. |
+| [Docker and Compose rollout](platforms/docker-compose.md) | Use reference base images, SDK entrypoints or a Compose override without baking tenant keys into images. |
+| [Cloud Run rollout](platforms/cloud-run.md) | Use the Docker entrypoint path with Google service-account identity and static recipe evidence before live provider acceptance. |
+| [Azure Functions rollout](platforms/azure-functions.md) | Use a startup hook or container image with Azure Managed Identity and app-settings recipe evidence before live provider acceptance. |
+| [MCP integration](mcp-integration.md) | Route MCP host traffic or use `agenticdome mcp wrap` for reviewed laptop MCP config changes; `agenticdome mcp unwrap` restores the selected fixture config backups, without claiming protection for unwrapped transports. |
+| [Coding assistant and CI integration](coding-assistant-integration.md) | Let a coding assistant or CI dry run prepare review-branch evidence without merging, pushing or deploying. |
+
 ## What is required
 
-For a Developer Integration using the AgenticDome Onboarding Pilot:
+For a Developer Integration using the older guided edit flow:
 
 1. **Required — initialise locally.** Discover frameworks and likely prompt,
    tool, delegation, retrieval and output boundaries without uploading source.
@@ -241,7 +386,7 @@ request, supplies its signed SDK Harness catalog, and verifies the private
 Core's signed response. The CLI rejects a catalog digest that differs from its
 installed SDK and binds cached results to the tenant, sidecar origin and IR.
 
-The tenant-bound plan is required for certified verification. Guided preview
+The tenant-bound plan is required for catalog-bound verification. Guided preview
 writes the detected application/MCP path and any existing Python SDK call-site
 candidates into its local summary. On mixed workloads it defaults to the
 application path and points to `--target mcp` for a separate MCP-forwarder
@@ -421,4 +566,4 @@ agenticdome verify --live
 
 `agenticdome verify --live` uses fixed policy payloads. It complements—rather
 than replaces—the customer application's own test suite and the platform's
-full release certification.
+full release qualification.

@@ -1100,9 +1100,119 @@ def inspect_repository(root: Path, *, remote_analysis: bool = True) -> Dict[str,
             "No source content, secrets, environment values, or absolute paths are included.",
         ],
     }
+    launch_target = _find_fastapi_launch(root)
+    if launch_target is not None:
+        report["launch_target"] = launch_target
     canonical = json.dumps(report, sort_keys=True, separators=(",", ":")).encode("utf-8")
     report["report_sha256"] = hashlib.sha256(canonical).hexdigest()
     return report
+
+
+def _find_fastapi_launch(root: Path) -> Optional[str]:
+    """Recognize an unambiguous module-level FastAPI instance without imports."""
+    targets = []
+    for module in ("main", "app"):
+        path = root / f"{module}.py"
+        try:
+            if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_TEXT_BYTES:
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+        except (OSError, SyntaxError, UnicodeError):
+            continue
+        constructors = set()
+        imported_modules = set()
+        for statement in tree.body:
+            if isinstance(statement, ast.ImportFrom) and statement.module == "fastapi" and statement.level == 0:
+                constructors.update(alias.asname or alias.name for alias in statement.names if alias.name == "FastAPI")
+            elif isinstance(statement, ast.Import):
+                imported_modules.update(alias.asname or alias.name for alias in statement.names if alias.name == "fastapi")
+            elif isinstance(statement, ast.Assign) and isinstance(statement.value, ast.Call):
+                function = statement.value.func
+                fastapi_call = (
+                    isinstance(function, ast.Name) and function.id in constructors
+                ) or (
+                    isinstance(function, ast.Attribute) and function.attr == "FastAPI"
+                    and isinstance(function.value, ast.Name) and function.value.id in imported_modules
+                )
+                if fastapi_call and len(statement.targets) == 1 and isinstance(statement.targets[0], ast.Name):
+                    name = statement.targets[0].id
+                    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,127}", name):
+                        targets.append(f"{module}:{name}")
+    if len(targets) == 1:
+        return targets[0]
+    return None
+
+
+def _detect_workload(root: Path) -> None:
+    from .auto import _TARGETS
+
+    report = inspect_repository(root, remote_analysis=False)
+    launch_target = report.get("launch_target")
+    host = f"FastAPI app ({launch_target})" if launch_target else "Project"
+    command = f"agenticdome run -- uvicorn {launch_target}" if launch_target else "agenticdome run -- <your current start command>"
+    frameworks = [item["key"] for item in report["frameworks"]]
+    framework_labels = [
+        FRAMEWORK_HOOK_CATALOG[key]["label"] for key in frameworks if key != "custom-python"
+    ]
+    print(f"Found {host}" + (" with " + ", ".join(framework_labels) if framework_labels else "."))
+    print(f"Auto-instrumentation launch preview `{command}`.")
+    print("FastAPI, Flask, Django, Streamlit and Express host apps. AgenticDome hooks supported agent frameworks inside them.")
+    typescript_mcp = "mcp" in frameworks and "typescript/javascript" in report["languages"]
+    python_mcp = not typescript_mcp or "python" in report["languages"]
+    for target in _TARGETS.values():
+        if target.framework in frameworks and (target.framework != "mcp" or python_mcp):
+            for _, entry_point, _ in target.hooks():
+                print(f"Automatic hook candidate: {FRAMEWORK_HOOK_CATALOG[target.framework]['label']} {entry_point}.")
+    if typescript_mcp:
+        print("Automatic hook candidate: MCP (TypeScript) Client.callTool.")
+    installed_targets = {target.framework for target in _TARGETS.values()}
+    for framework in frameworks:
+        if framework != "custom-python" and framework not in installed_targets:
+            print(f"{FRAMEWORK_HOOK_CATALOG[framework]['label']} needs an explicit integration or a supported Gateway route.")
+    grid_frameworks = [framework for framework in frameworks if framework != "mcp" or python_mcp]
+    if typescript_mcp:
+        grid_frameworks.append("mcp-ts")
+    _print_surface_grid(root, grid_frameworks)
+    print("Run the app and check `agenticdome status` to confirm attachment for its installed versions.")
+    if "custom-python" in frameworks:
+        print("Plain Python tool functions need an explicit SDK attachment. Use `@agenticdome.tool` on the tool executor or route supported calls through the Gateway.")
+    if not report["scope"]["complete"]:
+        print(_scope_gap_message(report))
+
+
+def _print_surface_grid(root: Path, frameworks: list[str]) -> None:
+    from ._hook_status import status
+
+    workers = [worker for worker in status(root)["workers"] if isinstance(worker.get("started_at"), (int, float))]
+    latest = max(workers, default={}, key=lambda worker: worker["started_at"])
+    columns = {
+        "input": "Input", "model_call": "Model call", "tool_call": "Tool call", "tool_result": "Tool result",
+        "handoff": "Handoff", "retrieval": "Retrieval", "output": "Output",
+    }
+    states = {"hooked": "Attached", "skipped": "Skipped", "not_found": "Not found", "not_available": "Unavailable", "disabled": "Off"}
+    cells: dict[tuple[str, str], set[str]] = {}
+    for worker in workers:
+        if worker.get("launch_id") != latest.get("launch_id"):
+            continue
+        for state, label in states.items():
+            entries = worker.get(state)
+            if not isinstance(entries, list):
+                continue
+            for row in entries:
+                if not isinstance(row, dict):
+                    continue
+                framework, surface = row.get("framework"), row.get("surface")
+                if framework in frameworks and isinstance(surface, str) and surface in columns:
+                    mode = row.get("mode")
+                    value = f"{label} · {mode}" if state == "hooked" and mode in ("observe", "enforce") else label
+                    cells.setdefault((framework, surface), set()).add(value)
+    if frameworks:
+        print("Last reported protection surfaces")
+        print(" | ".join(["Framework", *columns.values()]))
+        for framework in frameworks:
+            values = [", ".join(sorted(cells.get((framework, surface), ()))) or "Not reported" for surface in columns]
+            label = "MCP (TypeScript)" if framework == "mcp-ts" else FRAMEWORK_HOOK_CATALOG[framework]["label"]
+            print(" | ".join([label, *values]))
 
 
 def _exportable_inspection(report: Dict[str, Any]) -> Dict[str, Any]:
@@ -2928,6 +3038,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 
+    from .gateway import add_parser as add_gateway_parser
+    add_gateway_parser(subparsers)
+
+    try:
+        from .login import SCOPES as LOGIN_SCOPES
+    except ImportError:
+        LOGIN_SCOPES = ()
+    if LOGIN_SCOPES:
+        login_parser = subparsers.add_parser("login", help="Approve a scoped developer login in your browser.")
+        login_parser.add_argument("--portal", default="https://www.agenticdome.io")
+        login_parser.add_argument("--scope", choices=LOGIN_SCOPES, required=True)
+        login_parser.add_argument("--workload", metavar="UUID", help="Existing workload UUID for workload:login.")
+        login_parser.add_argument("--no-browser", action="store_true", help="Print the approval link for use in another browser.")
+        login_parser.add_argument("--allow-insecure-http", action="store_true", help=argparse.SUPPRESS)
+
     connect_parser = subparsers.add_parser("connect", help="Authenticate, assign a runtime, run private planning, and prepare a reviewable integration.")
     connect_parser.add_argument("--portal", default="https://www.agenticdome.io")
     connect_parser.add_argument("--workload-name")
@@ -2942,6 +3067,15 @@ def build_parser() -> argparse.ArgumentParser:
     inspect_parser = subparsers.add_parser("inspect", aliases=["doctor"], help="Detect supported runtimes and candidate boundaries.")
     inspect_parser.add_argument("--output", help="Optional JSON report path.")
     inspect_parser.add_argument("--json", action="store_true")
+    subparsers.add_parser("detect", help="Find the workload and its launch command without editing files or using the network.")
+    run_parser = subparsers.add_parser("run", help="Start a Python workload with the SDK startup hook.")
+    run_parser.add_argument("workload_command", nargs=argparse.REMAINDER)
+    prove_parser = subparsers.add_parser("prove", help="Run the built-in first-block canary through the SDK action path.")
+    prove_parser.add_argument("--output", default=".agenticdome/canary-proof.json",
+                              help="Local signed canary proof path (default: .agenticdome/canary-proof.json).")
+    prove_parser.add_argument("--framework-path",
+                              help="Override the framework path for this canary proof; by default the latest hook report selects it.")
+    subparsers.add_parser("status", help="Show recent Python hook reports for this workload from the local cache.")
 
     init_parser = subparsers.add_parser("init", help="Create a secret-free local project configuration.")
     init_parser.add_argument("--framework", action="append", choices=sorted(FRAMEWORK_MARKERS))
@@ -2964,6 +3098,15 @@ def build_parser() -> argparse.ArgumentParser:
     integrate_subparsers.add_parser("status", help="Show the saved change summary without rerunning Copilot.")
     integrate_undo = integrate_subparsers.add_parser("undo", help="Restore only unchanged AgenticDome-applied files from exact local backups.")
     integrate_undo.add_argument("--revision", help="An earlier approval code shown in status; required when undoing an archived applied revision.")
+    assistant_parser = subparsers.add_parser(
+        "coding-assistant",
+        help="Expose local AgenticDome coding-assistant tools; never pushes, merges or uploads source.",
+    )
+    assistant_parser.add_argument("tool", nargs="?", choices=("manifest", "mcp-server", "inspect_workload", "get_integration_plan",
+        "apply_plan_to_review_branch", "run_verification", "prove_canary", "run_ci_dry_run", "export_integration_report", "write_ci_templates"),
+        default="manifest")
+    assistant_parser.add_argument("--arguments", help="JSON object with tool arguments.")
+    assistant_parser.add_argument("--output", help="Shortcut for tools that write one output path.")
     verify_parser = subparsers.add_parser("verify", help="Run fixed allowed/blocked decisions and boundary coverage checks.")
     verify_parser.add_argument("--live", action="store_true")
     verify_parser.add_argument(
@@ -3015,6 +3158,31 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Diagnostic only: skip existing project tests; never produces production-ready evidence.",
     )
+    mcp_wrap_parser = mcp_subparsers.add_parser(
+        "wrap",
+        help="Show or apply a reversible local MCP client config rewrite through an assigned Gateway URL.",
+    )
+    mcp_wrap_parser.add_argument("--gateway-url", required=True, help="Assigned Gateway base URL copied from AgenticDome.")
+    mcp_wrap_parser.add_argument("--config", action="append", help="Specific MCP client config file to inspect; defaults to known local locations.")
+    mcp_wrap_parser.add_argument("--server", action="append", help="Specific MCP server name to wrap. Repeat for multiple servers.")
+    mcp_wrap_parser.add_argument("--apply", action="store_true", help="Write selected config changes and exact local backups.")
+    mcp_unwrap_parser = mcp_subparsers.add_parser(
+        "unwrap",
+        help="Restore MCP client config files from the exact local backups made by mcp wrap.",
+    )
+    mcp_unwrap_parser.add_argument("--config", action="append", help="Specific wrapped config file to restore; defaults to every manifest entry.")
+    mcp_unwrap_parser.add_argument("--apply", action="store_true", help="Restore files. Without this flag, only report what would be restored.")
+    mcp_shim_parser = mcp_subparsers.add_parser("stdio-shim", help=argparse.SUPPRESS)
+    mcp_shim_parser.add_argument("--manifest", required=True)
+    mcp_shim_parser.add_argument("--config", required=True)
+    mcp_shim_parser.add_argument("--server", required=True)
+    mcp_gateway_shim_parser = mcp_subparsers.add_parser("stdio-gateway-shim", help=argparse.SUPPRESS)
+    mcp_gateway_shim_parser.add_argument("--manifest", required=True)
+    mcp_gateway_shim_parser.add_argument("--config", required=True)
+    mcp_gateway_shim_parser.add_argument("--gateway-url", required=True)
+    mcp_gateway_shim_selector = mcp_gateway_shim_parser.add_mutually_exclusive_group(required=True)
+    mcp_gateway_shim_selector.add_argument("--server")
+    mcp_gateway_shim_selector.add_argument("--server-sha256")
     openclaw_parser = subparsers.add_parser(
         "openclaw",
         help="Inspect and verify the native AgenticDome OpenClaw plugin without changing customer source.",
@@ -3048,6 +3216,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     root = Path(args.path).resolve()
     if not root.is_dir():
         raise SystemExit(f"Project directory does not exist: {root}")
+    if args.command == "login":
+        try:
+            from .login import LoginError, run_login
+        except ImportError:
+            raise SystemExit("Developer login support is unavailable in this SDK build.") from None
+        try:
+            _print(run_login(root, args))
+        except LoginError as exc:
+            raise SystemExit(str(exc)) from None
+        return 0
+    if args.command == "gateway":
+        from .gateway import GatewayError, run_gateway
+        try:
+            print(run_gateway(root, args))
+        except GatewayError as exc:
+            raise SystemExit(str(exc)) from None
+        return 0
     if args.command == "connect":
         from .connect import run_connect
         _print(run_connect(root, args))
@@ -3055,6 +3240,54 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.command == "assist":
         from .connect import run_assist
         _print(run_assist(root))
+        return 0
+    if args.command == "detect":
+        _detect_workload(root)
+        return 0
+    if args.command == "run":
+        from ._launch import launch_python
+        return launch_python(root, args.workload_command)
+    if args.command == "prove":
+        from .canary import run_canary_for_hook_status, verify_canary_proof
+        from ._hook_status import status as hook_status
+        output = Path(args.output)
+        if not output.is_absolute():
+            output = root / output
+        try:
+            hook_report = hook_status(root)
+            result = run_canary_for_hook_status(
+                root,
+                hook_status=hook_report if isinstance(hook_report, dict) else None,
+                framework_path=args.framework_path,
+                output=output,
+            )
+        except (RuntimeError, ValueError) as exc:
+            raise SystemExit(str(exc)) from exc
+        if result.get("status") == "skipped":
+            _print({
+                "schema": result["schema"],
+                "status": result["status"],
+                "reason": result.get("reason"),
+                "output": str(output),
+                "signature_verified": False,
+                "claim": "Canary proof was skipped by configuration; no proof was created.",
+            })
+            return 0
+        _print({
+            "schema": result["schema"],
+            "status": result["status"],
+            "output": str(output),
+            "canary_tool": result["canary_tool"],
+            "framework_path": result.get("framework_path"),
+            "decision_ids": result.get("decision_ids", []),
+            "signature_verified": verify_canary_proof(result),
+            "claim": result["claim"],
+            "reasons": result.get("reasons", []),
+        })
+        return 0 if result["status"] == "passed" and verify_canary_proof(result) else 2
+    if args.command == "status":
+        from ._hook_status import status
+        _print(status(root), True)
         return 0
     if args.command in {"inspect", "doctor"}:
         report = _exportable_inspection(inspect_repository(root))
@@ -3149,6 +3382,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             raise SystemExit(str(exc)) from exc
         _print(_guided_cli_summary(result))
         return 0
+    if args.command == "coding-assistant":
+        from .coding_assistant import call_tool, parse_cli_arguments, serve_mcp_stdio, tool_manifest
+        if args.tool == "mcp-server":
+            return serve_mcp_stdio(root)
+        if args.tool == "manifest":
+            _print(tool_manifest(), True)
+            return 0
+        try:
+            arguments = parse_cli_arguments(args.tool, args.arguments, output=args.output)
+            result = call_tool(args.tool, root, arguments)
+        except RuntimeError as exc:
+            raise SystemExit(str(exc)) from exc
+        _print(result, True)
+        return 0
     if args.command == "verify":
         exit_code, result = verify_project(root, live=args.live, run_tests=args.run_tests)
         if args.output:
@@ -3188,6 +3435,38 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         result = protect_mcp(root)
         if args.output:
             _write_json(Path(args.output), result)
+        _print(result)
+        return 0
+    if args.command == "mcp" and args.mcp_command in {"wrap", "unwrap", "stdio-shim", "stdio-gateway-shim"}:
+        from .mcp_config_wrap import stdio_gateway_shim, stdio_shim, unwrap_configs, wrap_configs
+        if args.mcp_command == "stdio-shim":
+            return stdio_shim(["--manifest", args.manifest, "--config", args.config, "--server", args.server])
+        if args.mcp_command == "stdio-gateway-shim":
+            shim_args = ["--manifest", args.manifest, "--config", args.config, "--gateway-url", args.gateway_url]
+            shim_args.extend(["--server-sha256", args.server_sha256] if args.server_sha256 else ["--server", args.server])
+            return stdio_gateway_shim(shim_args)
+        configs = []
+        for item in args.config or []:
+            config_path = Path(item).expanduser()
+            if not config_path.is_absolute():
+                config_path = root / config_path
+                try:
+                    config_path.resolve(strict=False).relative_to(root)
+                except (OSError, ValueError) as exc:
+                    raise SystemExit("Relative MCP config paths must stay inside the selected project root. Use an absolute path for an explicit external config.") from exc
+            configs.append(config_path.absolute())
+        try:
+            if args.mcp_command == "wrap":
+                if args.apply and not args.server:
+                    raise SystemExit(
+                        "Choose at least one MCP server with --server before applying changes. "
+                        "Run without --apply to preview candidate servers first."
+                    )
+                result = wrap_configs(root, gateway_url=args.gateway_url, configs=configs, servers=args.server or [], apply=args.apply)
+            else:
+                result = unwrap_configs(root, configs=configs, apply=args.apply)
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            raise SystemExit(str(exc)) from exc
         _print(result)
         return 0
     if args.command == "mcp" and args.mcp_command == "verify":

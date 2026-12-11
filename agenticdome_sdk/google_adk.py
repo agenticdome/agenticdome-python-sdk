@@ -268,6 +268,11 @@ def _build_token_store(config: FirewallConfig) -> DecisionTokenStore:
     return InMemoryDecisionTokenStore(config.tenant_id)
 
 
+def _canary_guardrail_validate(client: AgenticDomeClient, *args: Any, **kwargs: Any) -> Dict[str, Any]:
+    """Call through the certified Google ADK module for signed canary evidence."""
+    return client.guardrail_validate(*args, **kwargs)
+
+
 class AgenticDomeGoogleADKFirewall:
     """AgenticDome firewall for Google ADK model/tool callback boundaries."""
 
@@ -626,6 +631,18 @@ class AgenticDomeGoogleADKFirewall:
         walk(value)
         return "\n".join(p for p in parts if p).strip() or self._serialize_for_review(value)
 
+    async def _validate_model_text(self, *, text: str, agent_id: str, session_id: str, policy_context: Dict[str, Any]) -> Any:
+        return await self._client_call(
+            self.client.guardrail_validate,
+            text=self._bounded_text(text, limit=self.config.max_input_chars, label="GOOGLE ADK INPUT"),
+            agent_id=agent_id,
+            platform=self.config.platform,
+            source_platform=self.config.platform,
+            direction="input",
+            session_id=session_id,
+            policy_context=policy_context,
+        )
+
     async def screen_model_request(self, *, callback_context: Any, llm_request: Any) -> Dict[str, Any]:
         agent_id = self._agent_id(callback_context)
         session_id = self._session_id(callback_context)
@@ -633,14 +650,8 @@ class AgenticDomeGoogleADKFirewall:
         try:
             self._emergency_policy_check(agent_id=agent_id)
             self._check_rate_limit(agent_id=agent_id, session_id=session_id, purpose="model")
-            response = await self._client_call(
-                self.client.guardrail_validate,
-                text=self._bounded_text(text, limit=self.config.max_input_chars, label="GOOGLE ADK INPUT"),
-                agent_id=agent_id,
-                platform=self.config.platform,
-                source_platform=self.config.platform,
-                direction="input",
-                session_id=session_id,
+            response = await self._validate_model_text(
+                text=text, agent_id=agent_id, session_id=session_id,
                 policy_context=self._policy_context(agent_id=agent_id, session_id=session_id, request_purpose="google_adk.before_model", source=callback_context),
             )
             if self._is_blocked(response):
@@ -663,6 +674,8 @@ class AgenticDomeGoogleADKFirewall:
         text: Optional[str] = None,
         tool_platform: Optional[str] = None,
         tool_schema: Optional[Any] = None,
+        policy_context_extra: Optional[Dict[str, Any]] = None,
+        workload_uuid: Optional[str] = None,
     ) -> Dict[str, Any]:
         agent_id = self._agent_id(tool_context)
         session_id = self._session_id(tool_context)
@@ -689,8 +702,13 @@ class AgenticDomeGoogleADKFirewall:
                     session_id=session_id,
                     request_purpose="google_adk.before_tool",
                     source=tool_context,
-                    extra={"tool_name": tool_name, "tool_platform": effective_tool_platform},
+                    extra={
+                        "tool_name": tool_name,
+                        "tool_platform": effective_tool_platform,
+                        **(policy_context_extra or {}),
+                    },
                 ),
+                workload_uuid=workload_uuid,
             )
             if self._is_blocked(response):
                 reason = self._reason(response)
@@ -975,6 +993,10 @@ class AgenticDomeGoogleADKFirewall:
         sanitized = self._sanitized_args(response)
         if sanitized is not None:
             self._mutate_args(args, sanitized)
+        if getattr(getattr(tool, "_invoke_callable", None), "__agenticdome_auto__", False):
+            from ._auto_google_adk import record_manual_admission
+
+            record_manual_admission(self, tool, tool_context, args, response)
         return None
 
     async def after_tool(self, tool: Any, args: Any = None, tool_context: Any = None, tool_response: Any = None) -> Any:

@@ -932,6 +932,7 @@ class AgenticDomeMicrosoftAgentFirewall:
         tool_platform: Optional[str] = None,
         source_agent_id: Optional[str] = None,
         policy_context: Optional[Dict[str, Any]] = None,
+        workload_uuid: Optional[str] = None,
     ) -> Dict[str, Any]:
         clean_tool_args = self._strip_internal_tool_args(tool_args)
         effective_tool_platform = self._tool_platform(tool_platform, clean_tool_args)
@@ -948,18 +949,17 @@ class AgenticDomeMicrosoftAgentFirewall:
                     session_id=session_id,
                     stage="tool",
                 )
-            response = await self._client_call(
-                ("guardrail_validate", "guardrailValidate"),
-                text=bounded_text,
-                agent_id=agent_id,
-                platform=self.config.platform,
-                source_platform=self.config.platform,
-                direction="outbound",
-                session_id=session_id,
-                tool_platform=effective_tool_platform,
-                tool_name=tool_name,
-                tool_args=clean_tool_args,
-                policy_context=self._policy_context(
+            request = {
+                "text": bounded_text,
+                "agent_id": agent_id,
+                "platform": self.config.platform,
+                "source_platform": self.config.platform,
+                "direction": "outbound",
+                "session_id": session_id,
+                "tool_platform": effective_tool_platform,
+                "tool_name": tool_name,
+                "tool_args": clean_tool_args,
+                "policy_context": self._policy_context(
                     session_id=session_id,
                     agent_id=agent_id,
                     request_purpose="microsoft_agent.tool_authorization",
@@ -969,7 +969,13 @@ class AgenticDomeMicrosoftAgentFirewall:
                         "tool_platform": effective_tool_platform,
                     },
                 ),
-                source_agent_id=source_agent_id,
+                "source_agent_id": source_agent_id,
+            }
+            if workload_uuid is not None:
+                request["workload_uuid"] = workload_uuid
+            response = await self._client_call(
+                ("guardrail_validate", "guardrailValidate"),
+                **request,
             )
 
             if self._verdict(response) == "BLOCKED":
@@ -1765,6 +1771,70 @@ class AgenticDomeMicrosoftAgentFirewall:
             self.client.close()
         except Exception:
             pass
+
+
+def canary_dispatcher(module: Any = None, target: Any = None) -> tuple[str, Callable[..., Any]]:
+    del module, target
+    framework_path = "agenticdome_sdk.microsoft_agent_framework.AgenticDomeMicrosoftAgentFirewall.authorize_direct_tool_call"
+
+    class _CanaryMicrosoftAgentFirewall(AgenticDomeMicrosoftAgentFirewall):
+        async def _client_call(self, method_names: Tuple[str, ...], *args: Any, **kwargs: Any) -> Any:
+            for method_name in method_names:
+                method = getattr(self.client, method_name, None)
+                if method is not None:
+                    return method(*args, **kwargs)
+            raise AttributeError(
+                f"AgenticDome client does not implement any of: {', '.join(method_names)}"
+            )
+
+    def dispatch(
+        *,
+        tool_name: str,
+        tool_args: Dict[str, Any],
+        agent_id: str,
+        session_id: str,
+        request_purpose: str,
+        policy_context: Dict[str, Any],
+        handler: Callable[[], Any],
+        client: AgenticDomeClient,
+        workload_uuid: Optional[str] = None,
+    ) -> Any:
+        from .generic_python import AgenticDomeActionDenied
+
+        context = {
+            **dict(policy_context or {}),
+            "request_purpose": request_purpose or "agenticdome_first_block_canary",
+        }
+        config = FirewallConfig(
+            api_base=str(getattr(client, "api_base", "") or "").rstrip("/"),
+            api_key=str(getattr(client, "api_key", "") or ""),
+            tenant_id=str(getattr(client, "tenant_id", "") or ""),
+            fail_closed=True,
+            retry_attempts=1,
+            audit_logging=False,
+            otel_enabled=False,
+            report_incidents=False,
+        )
+        firewall = _CanaryMicrosoftAgentFirewall(config=config)
+        firewall.client = client
+        firewall.token_store = InMemoryDecisionTokenStore(config.tenant_id)
+        try:
+            asyncio.run(firewall.authorize_direct_tool_call(
+                session_id=session_id,
+                agent_id=agent_id,
+                source_agent_id=agent_id,
+                tool_name=tool_name,
+                tool_args=dict(tool_args or {}),
+                tool_platform="microsoft_agent_framework_v1",
+                text=f"[Microsoft Agent Framework canary] {agent_id} calls {tool_name}",
+                policy_context=context,
+                workload_uuid=workload_uuid,
+            ))
+        except MicrosoftAgentFirewallDenied as exc:
+            raise AgenticDomeActionDenied("AgenticDome blocked Microsoft Agent Framework canary tool") from exc
+        return handler()
+
+    return framework_path, dispatch
 
 
 __all__ = [

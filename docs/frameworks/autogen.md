@@ -23,8 +23,9 @@ Configure the assigned runtime first:
 
 ```bash
 unset AGENTICDOME_MODE
+agenticdome login --scope workload:login --workload <workload-uuid>
+# Or use an approved workload federation rule for unattended runtime start.
 export AGENTICDOME_API_BASE="https://your-assigned-sidecar.example.com"
-export AGENTICDOME_API_KEY="your-runtime-sdk-key"
 export AGENTICDOME_TENANT_ID="your-tenant-id"
 ```
 
@@ -70,6 +71,6 @@ Core intervention, termination/freeze, legacy and tool examples.
 - Core runtimes include the intervention handler before startup.
 - Session freeze/denial is terminal until an authorized resolution.
 - Local tools cannot be reached through an unwrapped registration path.
-- The selected AutoGen generation is inside its certified dependency range.
+- The selected AutoGen generation is inside its tested dependency range.
 
 Conversation screening alone does not authorize the eventual tool execution.

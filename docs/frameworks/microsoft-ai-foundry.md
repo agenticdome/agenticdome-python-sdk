@@ -23,8 +23,9 @@ Configure the assigned runtime first:
 
 ```bash
 unset AGENTICDOME_MODE
+agenticdome login --scope workload:login --workload <workload-uuid>
+# Or use an approved workload federation rule for unattended runtime start.
 export AGENTICDOME_API_BASE="https://your-assigned-sidecar.example.com"
-export AGENTICDOME_API_KEY="your-runtime-sdk-key"
 export AGENTICDOME_TENANT_ID="your-tenant-id"
 ```
 
@@ -64,7 +65,8 @@ def secure_foundry_client(
 Call `run_secure(...)` when the application controls the complete run. Register
 `secure_executor`, never the raw executor, in the function-call dispatch table.
 Foundry bearer-token tool analysis is an optional capability; normal runtime
-policy still uses the tenant Runtime/SDK key.
+policy still uses the tenant runtime credential from browser-approved login,
+workload federation or a retained legacy key.
 
 See the [Microsoft AI Foundry API guide](../../README.md#microsoft-ai-foundry)
 for payload contracts, middleware, secure runs, local executors, delegation and

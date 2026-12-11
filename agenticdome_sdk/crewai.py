@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from threading import Lock
 from typing import Any, AsyncIterator, Callable, Deque, Dict, List, Optional, Tuple
 
+import requests
+
 try:
     from crewai.hooks import (
         register_after_tool_call_hook,
@@ -894,7 +896,12 @@ def _target_tool_args(tool_args: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _write_back_tool_args(context: Any, tool_args: Dict[str, Any]) -> None:
-    _safe_setattr_or_dict(context, "tool_input", tool_args)
+    original = _safe_getattr(context, "tool_input")
+    if isinstance(original, dict):
+        original.clear()
+        original.update(tool_args)
+    else:
+        _safe_setattr_or_dict(context, "tool_input", tool_args)
 
 
 
@@ -937,6 +944,7 @@ def agenticdome_before_tool_call(context: Any) -> bool:
     3. Direct tool authorization.
     """
     agent_id = "unknown"
+    direct_decision_pending = False
 
     try:
         if CLIENT is None or not _config_is_complete(CONFIG):
@@ -1085,6 +1093,7 @@ def agenticdome_before_tool_call(context: Any) -> bool:
         # Case C: Direct tool authorization
         _enforce_tool_arg_size(tool_name, clean_tool_args)
         _validate_tool_schema(tool_name, clean_tool_args, _safe_getattr(context, "tool_schema") or _safe_getattr(context, "args_schema"))
+        direct_decision_pending = True
         response = _client_call(
             ("guardrail_validate", "guardrailValidate"),
             text=_bounded_text(f"CrewAI agent {agent_id} executing tool {tool_name}", limit=CONFIG.max_input_chars, label="CREWAI TOOL"),
@@ -1104,12 +1113,14 @@ def agenticdome_before_tool_call(context: Any) -> bool:
             },
         )
 
-        if _verdict(response) == "BLOCKED":
+        direct_decision_pending = False
+        verdict = _verdict(response)
+        sanitized = _sanitized_tool_args(response)
+        if verdict != "ALLOWED" and not (verdict == "REDACTED" and sanitized is not None):
             raise PermissionError(
                 f"AgenticDome blocked CrewAI tool execution: {_reason(response)}"
             )
 
-        sanitized = _sanitized_tool_args(response)
         if sanitized is not None:
             _validate_tool_schema(tool_name, sanitized, _safe_getattr(context, "tool_schema") or _safe_getattr(context, "args_schema"))
             _write_back_tool_args(context, sanitized)
@@ -1118,13 +1129,11 @@ def agenticdome_before_tool_call(context: Any) -> bool:
         return True
 
     except Exception as exc:
-        _report_incident(
-            agent_id=agent_id,
-            incident_type="crewai_tool_call_blocked_or_failed",
-            severity=CONFIG.blocked_incident_severity,
-            details=str(exc),
+        unreachable = isinstance(exc, (requests.ConnectionError, requests.Timeout)) or (
+            isinstance(exc, AgenticDomeHTTPError) and exc.status_code in {502, 503, 504}
         )
-        return _block_or_allow_on_error("before_tool_call", exc, agent_id)
+        _block_or_allow_on_error("before_tool_call", exc, agent_id)
+        return direct_decision_pending and unreachable and not CONFIG.fail_closed
 
 
 @register_after_tool_call_hook
@@ -1420,9 +1429,11 @@ class AgenticDomeCrewAIFirewall:
                 for key in ("session_id", "agent_id", "policy_context"):
                     if key in kwargs:
                         _safe_setattr_or_dict(context, key, kwargs[key])
-                self.before_tool_call(context)
+                if not self.before_tool_call(context):
+                    raise PermissionError("AgenticDome denied the CrewAI tool call.")
                 effective_args = _ctx_tool_name_args(context)[1]
-                result = fn(*args, **{**kwargs, **effective_args})
+                forwarded_context = {key: value for key, value in kwargs.items() if key not in tool_args}
+                result = fn(*args, **{**forwarded_context, **effective_args})
                 if not sanitize_output:
                     return result
                 out_ctx = type("CrewAIToolOutput", (), {})()

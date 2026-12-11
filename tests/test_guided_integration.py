@@ -360,9 +360,11 @@ def test_local_exact_pattern_is_found_when_generic_boundary_heuristic_misses_it(
 @pytest.mark.skipif(os.name != "posix", reason="POSIX mode tracking is platform-managed on Windows")
 def test_apply_refuses_mode_change_after_preview(tmp_path, monkeypatch):
     _project(tmp_path)
+    source = tmp_path / "app.py"
+    source.chmod(0o644)
     monkeypatch.setattr(onboarding_cli, "integration_plan", lambda root: _plan())
     result = guided_integration.preview(tmp_path)
-    (tmp_path / "app.py").chmod(0o600)
+    source.chmod(0o600)
 
     with pytest.raises(RuntimeError, match="Existing source changed after preview"):
         guided_integration.apply(tmp_path, approval_code=result["approval_code"])

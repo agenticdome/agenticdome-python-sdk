@@ -403,6 +403,7 @@ class FrameworkFirewallBase:
         tool_digest: Optional[str] = None,
         policy_context: Optional[Dict[str, Any]] = None,
         source_agent_id: Optional[str] = None,
+        workload_uuid: Optional[str] = None,
     ) -> Dict[str, Any]:
         clean_args = self.strip_private_args(tool_args)
         try:
@@ -424,6 +425,7 @@ class FrameworkFirewallBase:
                 tool_version=tool_version,
                 tool_digest=tool_digest,
                 policy_context=self._policy_context(session_id, f"{self.config.platform}_tool_call", policy_context, tool_name=tool_name),
+                workload_uuid=workload_uuid,
             )
             if self.verdict(response) == "BLOCKED":
                 raise self.denied_error(f"AgenticDome blocked {self.label} tool {tool_name}: {self.reason(response)}")

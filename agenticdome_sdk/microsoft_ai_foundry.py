@@ -1184,6 +1184,62 @@ class AgenticDomeMicrosoftAIFoundryFirewall:
             preserve_structured_output=True,
         )
 
+    async def authorize_direct_tool_call(
+        self,
+        *,
+        text: str,
+        agent_id: str,
+        session_id: str,
+        tool_name: str,
+        tool_args: Dict[str, Any],
+        tool_platform: Optional[str] = None,
+        policy_context: Optional[Dict[str, Any]] = None,
+        workload_uuid: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        clean_tool_args = self._strip_internal_tool_args(self._normalize_args(tool_args))
+        self._enforce_tool_arg_size(tool_name=tool_name, tool_args=clean_tool_args)
+        self._validate_tool_schema(tool_name=tool_name, tool_args=clean_tool_args, schema=None)
+        effective_tool_platform = self._tool_platform(tool_platform, clean_tool_args)
+        request = {
+            "text": self._bounded_text(
+                text or f"[Microsoft AI Foundry] {agent_id} intends to execute {tool_name}",
+                limit=self.config.max_input_chars,
+                label="FOUNDRY TOOL",
+            ),
+            "agent_id": agent_id,
+            "session_id": session_id,
+            "direction": "outbound",
+            "platform": self.config.platform,
+            "tool_name": tool_name,
+            "tool_args": clean_tool_args,
+            "tool_platform": effective_tool_platform,
+            "policy_context": self._policy_context(
+                agent_id=agent_id,
+                session_id=session_id,
+                request_purpose="microsoft_ai_foundry.tool_execution",
+                policy_context=policy_context,
+                extra={"tool_platform": effective_tool_platform, "tool_name": tool_name},
+            ),
+        }
+        if workload_uuid is not None:
+            request["workload_uuid"] = workload_uuid
+        try:
+            response = await self._client_call(self.client.guardrail_validate, **request)
+            if self._is_blocked(response):
+                await self._report_incident_best_effort(
+                    agent_id=agent_id,
+                    incident_type="blocked_tool_execution",
+                    details=self._reason(response),
+                )
+                raise MicrosoftAIFoundryDenied(f"AgenticDome blocked Foundry tool execution: {self._reason(response)}")
+            sanitized = self._sanitized_args(response)
+            if sanitized is not None:
+                return {"sanitized_tool_args": sanitized}
+            return response if isinstance(response, dict) else {}
+        except Exception as exc:
+            await self._handle_error(exc, "authorize_direct_tool_call")
+            return {}
+
     def create_middleware(self) -> Any:
         firewall = self
 
@@ -1227,6 +1283,65 @@ class AgenticDomeMicrosoftAIFoundryFirewall:
             pass
 
 
+def canary_dispatcher(module: Any = None, target: Any = None) -> tuple[str, Callable[..., Any]]:
+    del module, target
+    framework_path = "agenticdome_sdk.microsoft_ai_foundry.AgenticDomeMicrosoftAIFoundryFirewall.authorize_direct_tool_call"
+
+    class _CanaryMicrosoftAIFoundryFirewall(AgenticDomeMicrosoftAIFoundryFirewall):
+        async def _to_thread(self, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+            return fn(*args, **kwargs)
+
+    def dispatch(
+        *,
+        tool_name: str,
+        tool_args: Dict[str, Any],
+        agent_id: str,
+        session_id: str,
+        request_purpose: str,
+        policy_context: Dict[str, Any],
+        handler: Callable[[], Any],
+        client: AgenticDomeClient,
+        workload_uuid: Optional[str] = None,
+    ) -> Any:
+        from .generic_python import AgenticDomeActionDenied
+
+        config = FirewallConfig(
+            api_base=str(getattr(client, "api_base", "") or "").rstrip("/"),
+            bearer_token=str(getattr(client, "bearer_token", "") or "agenticdome-canary-fixture-bearer"),
+            api_key=str(getattr(client, "api_key", "") or ""),
+            tenant_id=str(getattr(client, "tenant_id", "") or ""),
+            fail_closed=True,
+            retry_attempts=1,
+            retry_backoff_s=0,
+            report_incidents=False,
+            audit_logging=False,
+            otel_enabled=False,
+            redis_url="",
+        )
+        firewall = _CanaryMicrosoftAIFoundryFirewall(config=config, client=client)
+        firewall.token_store = InMemoryDecisionTokenStore(config.tenant_id)
+        try:
+            asyncio.run(firewall.authorize_direct_tool_call(
+                text=f"[Microsoft AI Foundry canary] {agent_id} calls {tool_name}",
+                agent_id=agent_id,
+                session_id=session_id,
+                tool_name=tool_name,
+                tool_args=dict(tool_args or {}),
+                tool_platform="microsoft_ai_foundry",
+                policy_context={
+                    **dict(policy_context or {}),
+                    "request_purpose": request_purpose or "agenticdome_first_block_canary",
+                    "workload_uuid": workload_uuid,
+                },
+                workload_uuid=workload_uuid,
+            ))
+        except MicrosoftAIFoundryDenied as exc:
+            raise AgenticDomeActionDenied("AgenticDome blocked Microsoft AI Foundry canary tool") from exc
+        return handler()
+
+    return framework_path, dispatch
+
+
 __all__ = [
     "FirewallConfig",
     "load_config",
@@ -1238,4 +1353,5 @@ __all__ = [
     "InMemoryDecisionTokenStore",
     "RedisDecisionTokenStore",
     "AgenticDomeMicrosoftAIFoundryFirewall",
+    "canary_dispatcher",
 ]

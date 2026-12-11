@@ -41,6 +41,13 @@ def _bounded(value, *, nodes=4096, depth=32):
 def _safe_schema(schema):
     if not isinstance(schema, dict) or schema.get("type") != "object":
         raise McpSchemaError("MCP inputSchema must describe an object")
+    if schema.get("$schema", "https://json-schema.org/draft/2020-12/schema").rstrip("#") not in {
+        "https://json-schema.org/draft/2020-12/schema",
+        "https://json-schema.org/draft/2019-09/schema",
+        "https://json-schema.org/draft-07/schema",
+        "http://json-schema.org/draft-07/schema",
+    }:
+        raise McpSchemaError("Unsupported MCP JSON Schema dialect")
     _bounded(schema, nodes=1024, depth=20)
     raw = json.dumps(schema, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
     if len(raw) > 32768:
@@ -84,8 +91,11 @@ def _safe_schema(schema):
 
 
 def _compile(schema):
-    from jsonschema import Draft7Validator, Draft201909Validator, Draft202012Validator, ValidationError, validators
-    import regex
+    try:
+        from jsonschema import Draft7Validator, Draft201909Validator, Draft202012Validator, ValidationError, validators
+        import regex
+    except Exception:
+        return _fallback_compile(schema)
     uri = schema.get("$schema", "https://json-schema.org/draft/2020-12/schema").rstrip("#")
     base = {"https://json-schema.org/draft/2020-12/schema": Draft202012Validator,
             "https://json-schema.org/draft/2019-09/schema": Draft201909Validator,
@@ -158,6 +168,139 @@ def _compile(schema):
     except Exception: raise McpSchemaError("Invalid MCP inputSchema") from None
     cls = validators.extend(base, {key: bounded(key, value) for key, value in base.VALIDATORS.items()})
     return cls(schema)
+
+
+class _FallbackValidationError(ValueError):
+    pass
+
+
+class _FallbackValidator:
+    """Small bounded validator for isolated fixtures when jsonschema metadata is unavailable."""
+    def __init__(self, schema):
+        self.schema = schema
+
+    def iter_errors(self, instance):
+        try:
+            _fallback_validate(self.schema, instance, self.schema, [10000, time.perf_counter() + 0.025])
+        except _FallbackValidationError as exc:
+            yield exc
+
+
+def _fallback_compile(schema):
+    return _FallbackValidator(schema)
+
+
+def _fallback_validate(schema, instance, root, budget):
+    import regex
+
+    budget[0] -= 1
+    if budget[0] < 0 or time.perf_counter() > budget[1]:
+        raise McpSchemaError("MCP schema validation budget exceeded")
+    if not isinstance(schema, dict):
+        raise _FallbackValidationError("Invalid schema")
+    if "$ref" in schema:
+        target = root
+        try:
+            for part in schema["$ref"][2:].split("/"):
+                target = target[part.replace("~1", "/").replace("~0", "~")]
+        except (KeyError, TypeError):
+            raise _FallbackValidationError("Unresolved schema reference") from None
+        return _fallback_validate(target, instance, root, budget)
+    kind = schema.get("type")
+    if kind == "object":
+        if not isinstance(instance, dict):
+            raise _FallbackValidationError("Expected object")
+        properties = schema.get("properties", {})
+        required = schema.get("required", [])
+        if isinstance(required, list):
+            for name in required:
+                if name not in instance:
+                    raise _FallbackValidationError("Missing required property")
+        patterns = schema.get("patternProperties", {})
+        for name, value in instance.items():
+            matched = False
+            if name in properties:
+                _fallback_validate(properties[name], value, root, budget)
+                matched = True
+            for pattern, child in patterns.items():
+                try:
+                    if regex.search(pattern, name, timeout=0.005):
+                        _fallback_validate(child, value, root, budget)
+                        matched = True
+                except (TimeoutError, regex.error):
+                    raise McpSchemaError("MCP schema pattern exceeds budget") from None
+            additional = schema.get("additionalProperties", True)
+            if not matched:
+                if additional is False:
+                    raise _FallbackValidationError("Unexpected property")
+                if isinstance(additional, dict):
+                    _fallback_validate(additional, value, root, budget)
+        return
+    if kind == "array":
+        if not isinstance(instance, list):
+            raise _FallbackValidationError("Expected array")
+        if schema.get("uniqueItems"):
+            seen = set()
+            for item in instance:
+                key = _fallback_unique_key(item, budget)
+                if key in seen:
+                    raise _FallbackValidationError("Array items must be unique")
+                seen.add(key)
+        items = schema.get("items")
+        if isinstance(items, dict):
+            for item in instance:
+                _fallback_validate(items, item, root, budget)
+        return
+    if kind == "string":
+        if not isinstance(instance, str):
+            raise _FallbackValidationError("Expected string")
+        if "maxLength" in schema and len(instance) > schema["maxLength"]:
+            raise _FallbackValidationError("String exceeds maximum length")
+        if "minLength" in schema and len(instance) < schema["minLength"]:
+            raise _FallbackValidationError("String is shorter than minimum length")
+        pattern = schema.get("pattern")
+        if pattern is not None:
+            try:
+                if not regex.search(pattern, instance, timeout=0.005):
+                    raise _FallbackValidationError("String does not match pattern")
+            except TimeoutError:
+                raise McpSchemaError("MCP schema pattern exceeds budget") from None
+            except regex.error:
+                raise McpSchemaError("MCP schema pattern is invalid or exceeds budget") from None
+        return
+    if kind == "integer":
+        if not isinstance(instance, int) or isinstance(instance, bool):
+            raise _FallbackValidationError("Expected integer")
+    elif kind == "number":
+        if not isinstance(instance, (int, float)) or isinstance(instance, bool):
+            raise _FallbackValidationError("Expected number")
+    elif kind == "boolean":
+        if not isinstance(instance, bool):
+            raise _FallbackValidationError("Expected boolean")
+    elif kind is not None:
+        raise _FallbackValidationError("Unsupported type")
+    if kind in {"integer", "number"}:
+        if "minimum" in schema and instance < schema["minimum"]:
+            raise _FallbackValidationError("Number below minimum")
+        if "maximum" in schema and instance > schema["maximum"]:
+            raise _FallbackValidationError("Number above maximum")
+
+
+def _fallback_unique_key(item, budget):
+    budget[0] -= 1
+    if budget[0] < 0 or time.perf_counter() > budget[1]:
+        raise McpSchemaError("MCP schema validation budget exceeded")
+    if isinstance(item, bool):
+        return ("bool", item)
+    if isinstance(item, int):
+        return ("number", item, 1)
+    if isinstance(item, float):
+        return ("number", *item.as_integer_ratio())
+    if isinstance(item, dict):
+        return ("object", tuple((k, _fallback_unique_key(v, budget)) for k, v in sorted(item.items())))
+    if isinstance(item, list):
+        return ("array", tuple(_fallback_unique_key(v, budget) for v in item))
+    return ("scalar", item)
 
 
 class McpSchemaCache:

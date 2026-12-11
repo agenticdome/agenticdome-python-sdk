@@ -1,4 +1,6 @@
 import pytest
+
+from agenticdome_sdk import federation
 from agenticdome_sdk.client import AgenticDomeClient
 
 
@@ -61,6 +63,111 @@ def test_existing_hooks_enrol_once_then_reuse_short_lived_identity(client,monkey
     for call in calls[1:]:
         assert call['headers']['X-AgenticDome-Agent-Token']=='verified-agent-token'
         assert 'X-AgenticDome-Agent-Credential' not in call['headers']
+
+
+@pytest.mark.usefixtures("without_explicit_runtime_credentials")
+def test_platform_workload_token_uses_workload_exchange_without_api_key(monkeypatch,tmp_path):
+    import json
+    from types import SimpleNamespace
+    proof=tmp_path/'workload-token.jwt';proof.write_text('a'*33+'.'+'b'*12+'.'+'c'*12+'\n')
+    deployment='00000000-0000-4000-8000-000000000000'
+    monkeypatch.setenv('AGENTICDOME_API_BASE','https://runtime.example.test')
+    monkeypatch.setenv('AGENTICDOME_TENANT_ID','tenant-a')
+    monkeypatch.setenv('AGENTICDOME_IDENTITY_DEPLOYMENT',deployment)
+    monkeypatch.setenv('AGENTICDOME_AGENT_ID','research-specialist')
+    monkeypatch.setenv('AGENTICDOME_AGENT_FRAMEWORK','kubernetes')
+    monkeypatch.setenv('AGENTICDOME_WORKLOAD_TOKEN_FILE',str(proof))
+    exchanges=[]
+    class ExchangeResponse:
+        status_code=200
+        def __enter__(self):return self
+        def __exit__(self,*_exc):return False
+        def json(self):
+            return {'access_token':'d'*33+'.'+'e'*12+'.'+'f'*12,'token_type':'Bearer','expires_in':900,'deployment_id':deployment}
+    def exchange(session,url,**kwargs):
+        assert session.trust_env is False
+        exchanges.append({'url':url,**kwargs})
+        return ExchangeResponse()
+    monkeypatch.setattr(federation.requests.Session,'post',exchange)
+    sdk=AgenticDomeClient(max_retries=0)
+    calls=[]
+    def send(**kwargs):
+        calls.append(kwargs)
+        payload={'verdict':'ALLOWED'}
+        return SimpleNamespace(ok=True,status_code=200,text=json.dumps(payload),json=lambda:payload)
+    monkeypatch.setattr(sdk.session,'request',send)
+    sdk._request('POST','/tools/guardrail/validate',json_body={'agent_id':'research-specialist','policy_context':{'platform':'kubernetes'}})
+    assert len(exchanges)==1
+    assert exchanges[0]['url'].endswith('/identity/v1/workload')
+    assert exchanges[0]['json']=={'agent_id':'research-specialist','framework':'kubernetes'}
+    assert exchanges[0]['headers']['X-AgenticDome-Workload-Token'].startswith('a')
+    assert 'X-API-Key' not in exchanges[0]['headers']
+    assert len(calls)==1
+    assert calls[0]['headers']['X-AgenticDome-Agent-Token']=='d'*33+'.'+'e'*12+'.'+'f'*12
+    assert 'X-AgenticDome-Workload-Token' not in calls[0]['headers']
+    assert 'X-API-Key' not in calls[0]['headers']
+
+
+@pytest.mark.usefixtures("without_explicit_runtime_credentials")
+def test_lambda_aws_role_env_starts_federation_without_api_key(monkeypatch):
+    import json
+    from types import SimpleNamespace
+    import agenticdome_sdk._aws_sts as aws_sts
+    import agenticdome_sdk.federation as federation
+    deployment='00000000-0000-4000-8000-000000000000'
+    monkeypatch.setenv('AGENTICDOME_API_BASE','https://runtime.example.test')
+    monkeypatch.setenv('AGENTICDOME_TENANT_ID','tenant-a')
+    monkeypatch.setenv('AGENTICDOME_IDENTITY_DEPLOYMENT',deployment)
+    monkeypatch.setenv('AGENTICDOME_IDENTITY_PROVIDER','aws-iam-role')
+    monkeypatch.setenv('AGENTICDOME_AWS_REGION','us-east-1')
+    monkeypatch.setenv('AGENTICDOME_AGENT_ID','lambda-agent')
+    monkeypatch.setenv('AGENTICDOME_AGENT_FRAMEWORK','lambda')
+    signed=[]
+    monkeypatch.setattr(
+        aws_sts,
+        'sign_role_proof',
+        lambda **kwargs: signed.append(kwargs) or {
+            'authorization':'AWS4-HMAC-SHA256 Credential=fixture',
+            'date':'20261207T000000Z',
+            'session_token':'fixture-session-token',
+            'nonce':'fixture-nonce',
+        },
+    )
+    posts=[]
+    class Response:
+        status_code=200
+        def __enter__(self):return self
+        def __exit__(self,*_exc):return False
+        def json(self):
+            return {'access_token':'a'*33+'.'+'b'*12+'.'+'c'*12,'token_type':'Bearer','expires_in':900,'deployment_id':deployment}
+    class Session:
+        trust_env=False
+        def __enter__(self):return self
+        def __exit__(self,*_exc):return False
+        def post(self,url,**kwargs):
+            posts.append({'url':url,**kwargs})
+            return Response()
+    monkeypatch.setattr(federation,'_proof_session',lambda:Session())
+    sdk=AgenticDomeClient(max_retries=0)
+    assert sdk.api_key is None
+    assert signed[0]['region']=='us-east-1'
+    assert signed[0]['deployment_id']==deployment
+    assert signed[0]['agent_id']=='lambda-agent'
+    assert signed[0]['framework']=='lambda'
+    assert posts[0]['url'].endswith('/identity/v1/workload')
+    assert posts[0]['headers']=={'X-Tenant-Id':'tenant-a','X-AgenticDome-Deployment':deployment}
+    assert posts[0]['json']['agent_id']=='lambda-agent'
+    assert posts[0]['json']['framework']=='lambda'
+    assert json.loads(posts[0]['json']['aws_sts_proof'])['nonce']=='fixture-nonce'
+    calls=[]
+    def send(**kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(ok=True,status_code=200,text='{}',json=lambda:{'verdict':'ALLOWED'})
+    monkeypatch.setattr(sdk.session,'request',send)
+    sdk._request('POST','/tools/guardrail/validate',json_body={'agent_id':'lambda-agent','policy_context':{'platform':'lambda'}})
+    assert len(calls)==1
+    assert calls[0]['headers']['X-AgenticDome-Agent-Token'].startswith('a')
+    assert 'X-API-Key' not in calls[0]['headers']
 
 
 def test_old_runtime_is_rejected_before_a_protected_action(client,monkeypatch):

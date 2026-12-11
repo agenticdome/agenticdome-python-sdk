@@ -24,8 +24,9 @@ the production process:
 
 ```bash
 unset AGENTICDOME_MODE
+agenticdome login --scope workload:login --workload <workload-uuid>
+# Or use an approved workload federation rule for unattended runtime start.
 export AGENTICDOME_API_BASE="https://your-assigned-sidecar.example.com"
-export AGENTICDOME_API_KEY="your-runtime-sdk-key"
 export AGENTICDOME_TENANT_ID="your-tenant-id"
 ```
 

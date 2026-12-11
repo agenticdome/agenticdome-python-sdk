@@ -661,7 +661,11 @@ def test_tools_list_does_not_expose_items_after_unusable_output_decision():
     for output_decision in ({"result": {"reason": "missing verdict"}}, {"result": {"verdict": "REDACTED"}}):
         client = FakeClient()
         decisions = iter(({"result": {"verdict": "ALLOWED"}}, output_decision))
-        client.mcp_guardrail_validate = lambda **kwargs: next(decisions)
+
+        def mcp_guardrail_validate(**_kwargs):
+            return next(decisions)
+
+        client.mcp_guardrail_validate = mcp_guardrail_validate
         firewall = make_firewall(client=client)
         request = {"jsonrpc": "2.0", "id": "l1", "method": "tools/list", "params": {}}
 

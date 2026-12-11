@@ -12,23 +12,16 @@ import os
 import time
 import uuid
 from collections import defaultdict, deque
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from threading import Lock
 from typing import Any, AsyncIterator, Callable, Deque, Dict, Iterable, Optional, Tuple, TypeVar, Union
 
 import anyio
 
-try:
-    from pydantic_ai import Agent, RunContext
-    from pydantic_ai.models import ModelResponse
-except Exception as exc:  # pragma: no cover
-    raise ImportError(
-        "AgenticDome PydanticAI integration requires pydantic-ai. "
-        "Install with: pip install 'agenticdome-python-sdk[pydanticai]'"
-    ) from exc
-
 from agenticdome_sdk.client import AgenticDomeClient
 from agenticdome_sdk._mode import credentials_or_local_sim
+from agenticdome_sdk._observe_surfaces import bounded_snapshot
 
 try:
     from agenticdome_sdk.exceptions import AgenticDomeHTTPError
@@ -44,6 +37,52 @@ logger = logging.getLogger("agenticdome.pydanticai")
 logger.setLevel(logging.INFO)
 
 DepsT = TypeVar("DepsT")
+
+_TOOL_REVIEW_MAX_CHARS = 50_000
+_tool_reviews = ContextVar("_agenticdome_pydantic_tool_reviews", default=None)
+
+
+def _start_tool_reviews(ctx):
+    _tool_reviews.set((ctx.run_id, {}))
+
+
+def _tool_review_is_complete(value, snapshot):
+    # Traverse only the bounded snapshot and compare exact built-in types.
+    if type(value) in (list, tuple):
+        return type(snapshot) is list and len(value) == len(snapshot) and all(
+            _tool_review_is_complete(item, copied) for item, copied in zip(value, snapshot)
+        )
+    if type(value) is dict:
+        return type(snapshot) is dict and len(value) == len(snapshot) and all(
+            type(key) is str and key in snapshot and _tool_review_is_complete(item, snapshot[key])
+            for key, item in value.items()
+        )
+    return type(value) is type(snapshot) and type(value) in (str, bool, int, float, type(None)) and value == snapshot
+
+
+def _tool_review_digest(value, max_chars=_TOOL_REVIEW_MAX_CHARS):
+    limit = min(_TOOL_REVIEW_MAX_CHARS, max_chars) if max_chars > 0 else _TOOL_REVIEW_MAX_CHARS
+    snapshot = bounded_snapshot(value, limit)
+    if snapshot is None or not _tool_review_is_complete(value, snapshot):
+        return None
+    encoded = _structured_text(snapshot).encode("utf-8", errors="surrogatepass")
+    return hashlib.sha256(encoded).digest() if 0 < len(encoded) <= limit else None
+
+
+def _reviewed_tools(ctx):
+    current = _tool_reviews.get()
+    if current is None or current[0] != getattr(ctx, "run_id", None):
+        return None
+    return current[1]
+
+
+def _record_tool_review(ctx, tool_call_id, value, *, manual, max_chars):
+    reviews = _reviewed_tools(ctx)
+    if reviews is None or not tool_call_id:
+        return
+    if len(reviews) >= 32 and tool_call_id not in reviews:
+        reviews.pop(next(iter(reviews)))
+    reviews[tool_call_id] = (manual, _tool_review_digest(value, max_chars))
 
 
 # ------------------------------------------------------------------
@@ -839,6 +878,23 @@ class CyberSecFirewall:
     # Agent lifecycle hooks
     # ------------------------------------------------------------------
 
+    def _validate_input_text(
+        self, *, text: str, agent_id: str, session_id: str, ctx: Any,
+        purpose: str = "pydanticai_prompt_input", extra: Optional[Dict[str, Any]] = None,
+    ) -> Any:
+        return self._client_call(
+            ("guardrail_validate", "guardrailValidate"),
+            text=self._bounded_text(text, limit=self.config.max_input_chars, label="PYDANTICAI INPUT"),
+            agent_id=agent_id,
+            platform=self.config.platform,
+            source_platform=self.config.platform,
+            direction="input",
+            session_id=session_id,
+            policy_context=self._policy_context(
+                ctx, agent_id=agent_id, session_id=session_id, purpose=purpose, extra=extra,
+            ),
+        )
+
     def attach_to_agent(self, agent: Agent[DepsT, Any]) -> None:
         """
         Attach prompt ingress and response egress hooks to a PydanticAI Agent
@@ -860,20 +916,8 @@ class CyberSecFirewall:
                 agent_id = getattr(agent, "name", None) or self._agent_name(ctx)
 
                 try:
-                    response = self._client_call(
-                        ("guardrail_validate", "guardrailValidate"),
-                        text=self._bounded_text(str(prompt), limit=self.config.max_input_chars, label="PYDANTICAI INPUT"),
-                        agent_id=agent_id,
-                        platform=self.config.platform,
-                        source_platform=self.config.platform,
-                        direction="input",
-                        session_id=self._session_id(ctx),
-                        policy_context=self._policy_context(
-                            ctx,
-                            agent_id=agent_id,
-                            session_id=self._session_id(ctx),
-                            purpose="pydanticai_prompt_input",
-                        ),
+                    response = self._validate_input_text(
+                        text=str(prompt), agent_id=agent_id, session_id=self._session_id(ctx), ctx=ctx,
                     )
 
                     if self._extract_verdict(response) == "BLOCKED":
@@ -890,6 +934,12 @@ class CyberSecFirewall:
                 "PydanticAI agent does not expose before_runner_init. "
                 "Prompt lifecycle hook not attached."
             )
+
+        if callable(before_runner_init):
+            try:
+                agent.__agenticdome_manual_input__ = True
+            except (AttributeError, TypeError):
+                pass
 
         if callable(after_runner_end):
             @after_runner_end
@@ -980,6 +1030,12 @@ class CyberSecFirewall:
                 "Output lifecycle hook not attached."
             )
 
+        if callable(after_runner_end):
+            try:
+                agent.__agenticdome_manual_output__ = True
+            except (AttributeError, TypeError):
+                pass
+
     # ------------------------------------------------------------------
     # Tool perimeter
     # ------------------------------------------------------------------
@@ -1018,6 +1074,7 @@ class CyberSecFirewall:
                         return result
                     return await self._post_execute_tool_sanitize(ctx, result)
 
+                _async_wrapper.__agenticdome_manual_tool__ = True
                 return _async_wrapper
 
             @functools.wraps(fn)
@@ -1035,6 +1092,7 @@ class CyberSecFirewall:
                     return result
                 return _run_async_from_sync(self._post_execute_tool_sanitize, ctx, result)
 
+            _sync_wrapper.__agenticdome_manual_tool__ = True
             return _sync_wrapper
 
         if tool_func is None:
@@ -1049,6 +1107,8 @@ class CyberSecFirewall:
         *,
         tool_platform: Optional[str] = None,
         tool_schema: Optional[Any] = None,
+        policy_context_extra: Optional[Dict[str, Any]] = None,
+        workload_uuid: Optional[str] = None,
     ) -> Tuple[Dict[str, Any], bool]:
         session_id = self._session_id(ctx)
         agent_id = self._agent_name(ctx)
@@ -1190,8 +1250,9 @@ class CyberSecFirewall:
                 agent_id=agent_id,
                 session_id=session_id,
                 purpose="pydanticai_tool_execution",
-                extra={"tool_name": name},
+                extra={"tool_name": name, **(policy_context_extra or {})},
             ),
+            workload_uuid=workload_uuid,
         )
 
         if self._extract_verdict(response) == "BLOCKED":
@@ -1199,7 +1260,8 @@ class CyberSecFirewall:
                 f"AgenticDome blocked tool execution '{name}': {self._reason(response)}"
             )
 
-        execution_kwargs = self._sanitized_tool_args(response) or clean_kwargs
+        sanitized_kwargs = self._sanitized_tool_args(response)
+        execution_kwargs = clean_kwargs if sanitized_kwargs is None else sanitized_kwargs
         self._validate_tool_schema(tool_name=name, tool_args=execution_kwargs, schema=tool_schema)
         self._audit("pydanticai_tool_allowed", agent_id=agent_id, session_id=session_id, details={"tool_name": name})
         self._otel_event("agenticdome.pydanticai.tool_allowed", {"agent_id": agent_id, "session_id": session_id, "tool_name": name})
@@ -1213,6 +1275,7 @@ class CyberSecFirewall:
         session_id: str,
         ctx: Optional[Any] = None,
         purpose: str = "pydanticai_output_review",
+        policy_context_extra: Optional[Dict[str, Any]] = None,
     ) -> str:
         if self.client is None:
             return text
@@ -1238,12 +1301,14 @@ class CyberSecFirewall:
                     "redact_pii": self.config.redact_pii,
                     "redact_secrets": self.config.redact_secrets,
                     "block_on_sensitive_output": self.config.block_on_sensitive_output,
+                    **(policy_context_extra or {}),
                 },
             ) if ctx is not None else {
                 "source_agent_id": agent_id,
                 "session_id": session_id,
                 "request_purpose": purpose,
                 "platform": self.config.platform,
+                **(policy_context_extra or {}),
             },
         )
         payload = self._extract_payload(response)
@@ -1265,7 +1330,7 @@ class CyberSecFirewall:
                 pass
         return sanitized
 
-    async def _post_execute_tool_sanitize(self, ctx: RunContext[Any], result: Any) -> Any:
+    async def _post_execute_tool_sanitize(self, ctx: RunContext[Any], result: Any, *, tool_call_id=None) -> Any:
         if self.client is None:
             return result
 
@@ -1278,6 +1343,12 @@ class CyberSecFirewall:
             session_id=session_id,
             ctx=ctx,
             purpose="pydanticai_tool_output_review",
+        )
+        if tool_call_id is None:
+            tool_call_id = getattr(ctx, "tool_call_id", None)
+        _record_tool_review(
+            ctx, tool_call_id, result if raw_text == sanitized else None,
+            manual=True, max_chars=self.config.max_output_chars,
         )
         if sanitized == "[BLOCKED BY AGENTICDOME ACTION LAYER DLP]":
             return sanitized
@@ -1347,7 +1418,7 @@ class CyberSecFirewall:
 
         @hooks.on.after_tool_execute
         async def _after_tool_execute(ctx: Any, *, call: Any, tool_def: Any, args: Dict[str, Any], result: Any) -> Any:
-            return await self._post_execute_tool_sanitize(ctx, result)
+            return await self._post_execute_tool_sanitize(ctx, result, tool_call_id=getattr(call, "tool_call_id", None))
 
         @hooks.on.after_output_process
         async def _after_output_process(ctx: Any, output: Any, **_: Any) -> Any:
@@ -1378,6 +1449,19 @@ class CyberSecFirewall:
         setattr(agent, "agenticdome_hooks", hooks)
         logger.info("Attached AgenticDome hooks to agenticdome_hooks; pass this Hooks object in Agent(..., capabilities=[...]) if your Agent is immutable.")
         return agent
+
+
+# Import the framework after declaring the adapter. A bootstrap attached to
+# the framework import can then resolve this adapter even when an application
+# imports the manual integration first.
+try:
+    from pydantic_ai import Agent, RunContext
+    from pydantic_ai.models import ModelResponse
+except Exception as exc:  # pragma: no cover
+    raise ImportError(
+        "AgenticDome PydanticAI integration requires pydantic-ai. "
+        "Install with: pip install 'agenticdome-python-sdk[pydanticai]'"
+    ) from exc
 
 
 __all__ = [

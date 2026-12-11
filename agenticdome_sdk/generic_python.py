@@ -77,6 +77,7 @@ def _authorize(bound: inspect.BoundArguments, client: Optional[AgenticDomeClient
         claimed_role=_optional_text(values.get("claimed_role")),
         intent=_optional_text(values.get("intent")),
         workload_id=_optional_text(values.get("workload_id")),
+        workload_uuid=_optional_text(values.get("workload_uuid")),
         policy_context=policy_context,
     )
     if not isinstance(response, dict):
@@ -103,6 +104,12 @@ def guarded_tool_executor(handler: Optional[Callable[..., Any]] = None, *, clien
     """
     if handler is None:
         return lambda function: guarded_tool_executor(function, client=client)
+    try:
+        from .auto import _record_custom_python_tool
+
+        _record_custom_python_tool()
+    except Exception:
+        pass
     signature = inspect.signature(handler)
     required = {"tool_name", "tool_args", "agent_id", "session_id"}
     if not required.issubset(signature.parameters):
@@ -135,6 +142,7 @@ def guarded_tool_executor(handler: Optional[Callable[..., Any]] = None, *, clien
             bound.apply_defaults()
             await asyncio.to_thread(authorize, bound)
             return await handler(*bound.args, **bound.kwargs)
+        secured.__agenticdome_guarded_executor__ = True
         return secured
 
     @functools.wraps(handler)
@@ -143,6 +151,7 @@ def guarded_tool_executor(handler: Optional[Callable[..., Any]] = None, *, clien
         bound.apply_defaults()
         authorize(bound)
         return handler(*bound.args, **bound.kwargs)
+    secured.__agenticdome_guarded_executor__ = True
     return secured
 
 

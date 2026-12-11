@@ -61,7 +61,7 @@ your threat model requires strict rejection of custom or unknown methods.
 
 ## Supported external MCP package range
 
-The `agenticdome-python-sdk[mcp]` extra uses the certified range of the
+The `agenticdome-python-sdk[mcp]` extra uses the tested range of the
 external PyPI `mcp` package declared in the SDK release metadata. Check the
 `mcp` extra in the [package configuration](../pyproject.toml) for the release
 tag you use, or print the MCP requirement from your installed SDK:
@@ -72,7 +72,7 @@ python -c "import re; from importlib.metadata import requires; print(next(r.spli
 
 MCP 2.0 removed the `mcp.server.fastmcp` import surface used by the earlier
 native compatibility test. The transport-independent JSON-RPC firewall is
-tested at the certified floor and ceiling. Check the combined requirements
+tested at the catalog floor and ceiling. Check the combined requirements
 when installing alongside CrewAI or another framework.
 
 The firewall accepts plain JSON-RPC dictionaries and does not need external MCP
@@ -174,9 +174,49 @@ tool-list filtering, poisoned-response redaction and fail-closed policy outage
 behavior. It then runs project tests and live assigned-sidecar decisions. It
 does not execute a customer business tool or silently modify customer code.
 
+## Wrap laptop MCP client configs
+
+Use `agenticdome mcp wrap` when the customer wants to route selected local MCP
+servers from Claude, Cursor, Codex, Gemini, VS Code or OpenClaw through the
+AgenticDome MCP gateway without editing application source. The command reads
+known local config locations, redacts secrets in its preview, shows the exact
+diff and rewrites only the selected server entries after review. Stdio servers
+are routed through the local shim; HTTP servers get a reviewed URL rewrite.
+
+```bash
+agenticdome mcp wrap --client cursor --select customer-tools
+agenticdome mcp verify
+```
+
+The wrapper keeps a backup for each changed config. To restore the selected
+entries byte-for-byte, run:
+
+```bash
+agenticdome mcp unwrap --client cursor --select customer-tools
+```
+
+Wrapping a client config is connection setup only. A route is protected only
+after traffic is actually sent through it and evidence is retained. Unselected
+servers, direct transports, browser/API routes and configs restored with
+`agenticdome mcp unwrap` are outside this MCP wrapper path.
+
 ## Connect to live tenant policy
 
-Obtain these values from the AgenticDome activation experience:
+Use browser-approved workload login or an approved workload federation rule for
+new MCP host and wrapper deployments:
+
+```bash
+agenticdome login --scope workload:login --workload <workload-uuid>
+agenticdome mcp verify
+```
+
+For unattended runtime start, configure the tenant-approved federation source
+for the exact MCP host, Gateway route or local wrapper. The exchanged workload
+identity is credential evidence only; it does not prove that an MCP route is
+protected until retained traffic and decision evidence exist for that route.
+
+Runtime/SDK API keys remain a legacy fallback when keyless identity is not
+available. Obtain these values from the AgenticDome activation experience:
 
 - the tenant's assigned **runtime sidecar URL**;
 - a tenant-scoped **Runtime / SDK key**;

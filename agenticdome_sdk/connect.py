@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import secrets
 import subprocess
 import time
@@ -20,20 +21,30 @@ from .attestation import ensure_attestation_key
 SCOPES = ["onboarding:read", "metadata:write", "evidence:write", "workload:write", "repository:prepare"]
 
 
-def _request(url: str, data: Dict[str, Any], token: str = "", headers: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _request(url: str, data: Dict[str, Any], token: str = "", headers: Optional[Dict[str, str]] = None,
+             *, no_redirect: bool = False, timeout: float = 90) -> Dict[str, Any]:
     request_headers = {"Accept": "application/json", "Content-Type": "application/json", **(headers or {})}
     if token:
         request_headers["Authorization"] = "Bearer " + token
     request = urllib.request.Request(url, data=json.dumps(data, separators=(",", ":")).encode("utf-8"), headers=request_headers, method="POST")
     try:
-        with urllib.request.urlopen(request, timeout=90) as response:  # noqa: S310 - operator-selected HTTPS portal/assigned sidecar
-            result = json.loads(response.read().decode("utf-8"))
+        open_request = urllib.request.build_opener(_NoRedirect()).open if no_redirect else urllib.request.urlopen
+        with open_request(request, timeout=timeout) as response:  # noqa: S310 - operator-selected HTTPS portal/assigned sidecar
+            raw = response.read(16385) if no_redirect else response.read()
+            if no_redirect and len(raw) > 16384:
+                raise RuntimeError("The portal response was too large.")
+            result = json.loads(raw.decode("utf-8"))
             if not isinstance(result, dict):
                 raise RuntimeError("AgenticDome returned a non-object response.")
             return result
     except urllib.error.HTTPError as exc:
         try:
-            body = json.loads(exc.read().decode("utf-8"))
+            body = json.loads((exc.read(16385) if no_redirect else exc.read()).decode("utf-8"))
         except Exception:
             body = {}
         error = body.get("error") or body.get("message") or body.get("detail") or exc.reason
@@ -119,6 +130,40 @@ def _approve_metadata(ir: Dict[str, Any], assume_yes: bool) -> None:
         raise SystemExit("No metadata was uploaded.")
 
 
+def approve_cli_device(portal: str, payload: Dict[str, Any], *, no_browser: bool,
+                       developer_login: bool = False, validate_browser_url=None) -> Optional[Dict[str, Any]]:
+    verifier = secrets.token_urlsafe(64)
+    challenge = hashlib.sha256(verifier.encode("ascii")).hexdigest()
+    prefix = portal + ("/api/agentguard/login" if developer_login else "/api/agentguard/connect")
+    request_options = {"no_redirect": True, "timeout": 10} if developer_login else {}
+    device = _request(prefix + "/device", {"pkce_challenge": challenge, **payload}, **request_options)
+    approval_url = str(device["verification_uri_complete"])
+    if validate_browser_url is not None:
+        validate_browser_url(approval_url)
+    user_code = device["user_code"]
+    if developer_login and (not isinstance(user_code, str) or not re.fullmatch(r"[A-Z0-9]{4}-[A-Z0-9]{4}", user_code)):
+        raise RuntimeError("The portal sent an invalid approval code.")
+    print(f"Approve this device at {approval_url} (code {user_code}).")
+    if not no_browser:
+        webbrowser.open(approval_url)
+    deadline = time.monotonic() + int(device.get("expires_in", 600))
+    interval = max(3, int(device.get("interval", 5)))
+    while time.monotonic() < deadline:
+        time.sleep(interval)
+        if time.monotonic() >= deadline:
+            break
+        try:
+            return _request(prefix + "/token", {"device_code": device["device_code"], "pkce_verifier": verifier}, **request_options)
+        except RuntimeError as exc:
+            if str(exc) == "authorization_pending":
+                continue
+            if str(exc) == "slow_down":
+                interval = min(interval + 3, 30)
+                continue
+            raise
+    return None
+
+
 def run_connect(root: Path, args: Any) -> Dict[str, Any]:
     # Import lazily to avoid a module cycle and keep the public client purely orchestration code.
     from .onboarding_cli import (
@@ -129,27 +174,7 @@ def run_connect(root: Path, args: Any) -> Dict[str, Any]:
     portal = str(args.portal).rstrip("/")
     if not portal.startswith("https://") and not getattr(args, "allow_insecure_http", False):
         raise SystemExit("The portal URL must use HTTPS (use --allow-insecure-http only for local development).")
-    verifier = secrets.token_urlsafe(64)
-    challenge = hashlib.sha256(verifier.encode("ascii")).hexdigest()
-    device = _request(portal + "/api/agentguard/connect/device", {"pkce_challenge": challenge, "scopes": SCOPES})
-    print(f"Approve this device at {device['verification_uri_complete']} (code {device['user_code']}).")
-    if not args.no_browser:
-        webbrowser.open(str(device["verification_uri_complete"]))
-    deadline = time.monotonic() + int(device.get("expires_in", 600))
-    interval = max(3, int(device.get("interval", 5)))
-    session: Optional[Dict[str, Any]] = None
-    while time.monotonic() < deadline:
-        time.sleep(interval)
-        try:
-            session = _request(portal + "/api/agentguard/connect/token", {"device_code": device["device_code"], "pkce_verifier": verifier})
-            break
-        except RuntimeError as exc:
-            if str(exc) == "authorization_pending":
-                continue
-            if str(exc) == "slow_down":
-                interval = min(interval + 3, 30)
-                continue
-            raise
+    session = approve_cli_device(portal, {"scopes": SCOPES}, no_browser=args.no_browser)
     if session is None:
         raise SystemExit("Device approval expired; run agenticdome connect again.")
     if not session.get("runtime") or not session.get("copilot"):

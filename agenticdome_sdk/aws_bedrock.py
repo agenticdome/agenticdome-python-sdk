@@ -891,6 +891,8 @@ class AgenticDomeAWSBedrockFirewall:
         tool_platform: Optional[str] = None,
         policy_context: Optional[Dict[str, Any]] = None,
         tool_schema: Optional[Any] = None,
+        workload_uuid: Optional[str] = None,
+        request_purpose: str = "aws_bedrock.tool_execution",
     ) -> Dict[str, Any]:
         clean_args = self._strip_internal_args(tool_args)
         effective_tool_platform = tool_platform or clean_args.get("tool_platform") or clean_args.get("platform") or self.config.default_tool_platform
@@ -914,10 +916,11 @@ class AgenticDomeAWSBedrockFirewall:
                     agent_id=agent_id,
                     session_id=session_id,
                     model_id=model_id,
-                    request_purpose="aws_bedrock.tool_execution",
+                    request_purpose=request_purpose,
                     policy_context=policy_context,
                     extra={"tool_name": tool_name, "tool_platform": effective_tool_platform},
                 ),
+                workload_uuid=workload_uuid,
             )
             if self._is_blocked(response):
                 reason = self._reason(response)
@@ -1193,13 +1196,17 @@ class AgenticDomeAWSBedrockFirewall:
             session_id = self._session_id(ctx)
             model_id = self._safe_str(self._ctx_attr(ctx, "model_id", "modelId", default=self.config.default_model_id)) or None
             policy_context = policy_context_builder(ctx, tool_args) if policy_context_builder else {"framework": "aws_bedrock", "agent_name": agent_id}
+            workload_uuid = self._safe_str(self._ctx_attr(ctx, "workload_uuid", "workloadUuid", default="")) or None
+            request_purpose = "aws_bedrock.tool_execution"
+            if isinstance(policy_context, dict) and policy_context.get("agenticdome_canary") is True:
+                request_purpose = self._safe_str(policy_context.get("request_purpose")) or "aws_bedrock_tool_call"
             stored_record = self.token_store.get(session_id=session_id, target_agent_id=agent_id, tool_name=tool_name, tool_args=self._strip_internal_args(tool_args))
             if self._token_from_args(tool_args) or stored_record is not None:
                 await self.verify_delegated_execution(target_agent_id=agent_id, tool_name=tool_name, tool_args=tool_args, session_id=session_id, model_id=model_id, policy_context=policy_context)
                 tool_args = self._strip_internal_args(tool_args)
             else:
                 text = text_builder(ctx, tool_args) if text_builder else f"[AWS Bedrock] {agent_id} intends to execute {tool_name}"
-                response = await self.authorize_tool_call(tool_name=tool_name, tool_args=tool_args, agent_id=agent_id, session_id=session_id, text=text, model_id=model_id, tool_platform=tool_platform, policy_context=policy_context, tool_schema=tool_schema)
+                response = await self.authorize_tool_call(tool_name=tool_name, tool_args=tool_args, agent_id=agent_id, session_id=session_id, text=text, model_id=model_id, tool_platform=tool_platform, policy_context=policy_context, tool_schema=tool_schema, workload_uuid=workload_uuid, request_purpose=request_purpose)
                 sanitized = self._sanitized_args(response)
                 if sanitized is not None:
                     tool_args = self._mutate_args(args, sanitized)
@@ -1236,8 +1243,17 @@ class AgenticDomeAWSBedrockFirewall:
                 "session_id": event.get("sessionId") or event.get("session_id") or getattr(context, "aws_request_id", None),
                 "model_id": event.get("modelId") or self.config.default_model_id,
                 "aws_account_id": getattr(context, "invoked_function_arn", "").split(":")[4] if getattr(context, "invoked_function_arn", "") else self.config.aws_account_id,
+                "workload_uuid": event.get("workload_uuid") or event.get("workloadUuid") or getattr(context, "workload_uuid", None),
             }
-            secured_tool = self.wrap_tool_handler(tool_name=tool_name, handler=lambda _ctx, _args: handler(event, context), tool_platform=tool_platform, sanitize_output=sanitize_output, tool_schema=tool_schema)
+
+            def policy_context_builder(tool_ctx: Any, _tool_args: Dict[str, Any]) -> Dict[str, Any]:
+                policy = {"framework": "aws_bedrock", "agent_name": self._agent_id(tool_ctx)}
+                local_policy = getattr(context, "agenticdome_policy_context", None)
+                if isinstance(local_policy, dict):
+                    policy.update(local_policy)
+                return policy
+
+            secured_tool = self.wrap_tool_handler(tool_name=tool_name, handler=lambda _ctx, _args: handler(event, context), tool_platform=tool_platform, policy_context_builder=policy_context_builder, sanitize_output=sanitize_output, tool_schema=tool_schema)
             return await secured_tool(ctx, args)
         return secured
 

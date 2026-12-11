@@ -10,6 +10,7 @@ import os
 import time
 import uuid
 from collections import defaultdict, deque
+from contextvars import ContextVar
 from dataclasses import dataclass
 from threading import Lock
 from typing import Any, AsyncIterator, Callable, Deque, Dict, Iterable, List, Optional, Tuple, cast, Annotated
@@ -38,6 +39,9 @@ except Exception:  # pragma: no cover
 
 logger = logging.getLogger("agenticdome.langgraph")
 logger.setLevel(logging.INFO)
+_manual_tool_node: ContextVar[Optional[Tuple[object, bool, str, Optional[str]]]] = ContextVar(
+    "agenticdome_manual_langgraph_tool_node", default=None,
+)
 
 
 # ----------------------------------------------------------------------------
@@ -900,7 +904,7 @@ class AgenticDomeLangGraphFirewall:
     - LangGraph node wrappers
     """
 
-    def __init__(self, *, config: FirewallConfig = DEFAULT_CONFIG):
+    def __init__(self, *, config: FirewallConfig = DEFAULT_CONFIG, client: Optional[AgenticDomeClient] = None):
         if not credentials_or_local_sim(config.api_base, config.api_key, config.tenant_id):
             raise ValueError(
                 "AgenticDome LangGraph firewall misconfigured. "
@@ -908,7 +912,7 @@ class AgenticDomeLangGraphFirewall:
             )
 
         self.config = config
-        self.client = AgenticDomeClient(
+        self.client = client if client is not None else AgenticDomeClient(
             api_base=config.api_base,
             api_key=config.api_key,
             tenant_id=config.tenant_id,
@@ -1634,6 +1638,7 @@ class AgenticDomeLangGraphFirewall:
                             "tool_platform": tool_platform,
                         },
                     ),
+                    workload_uuid=state.get("workload_uuid"),
                 )
 
                 envelope = _extract_result(response)
@@ -1678,6 +1683,34 @@ class AgenticDomeLangGraphFirewall:
                 )
             return state
 
+    async def _validate_output_text(
+        self, state: AgentState, text: str, *, agent_id: str, session_id: str, request_purpose: str,
+    ) -> Any:
+        self._emergency_policy_check(agent_id=agent_id)
+        self._check_rate_limit(f"output:{self.config.tenant_id}:{session_id}:{agent_id}")
+        text = _bounded_text(text, self.config.max_output_chars, "output")
+        return await self._client_call(
+            ("mesh_validate", "meshValidate"),
+            agent_id=agent_id,
+            session_id=session_id,
+            direction="output",
+            text=text,
+            platform=self.config.platform,
+            redact_pii=self.config.redact_pii,
+            redact_secrets=self.config.redact_secrets,
+            block_on_sensitive_output=self.config.block_on_sensitive_output,
+            policy_context=self._merged_policy_context(
+                state,
+                agent_id=agent_id,
+                default_request_purpose=request_purpose,
+                extra={
+                    "redact_pii": self.config.redact_pii,
+                    "redact_secrets": self.config.redact_secrets,
+                    "block_on_sensitive_output": self.config.block_on_sensitive_output,
+                },
+            ),
+        )
+
     async def sanitize_output(
         self,
         state: AgentState,
@@ -1698,29 +1731,8 @@ class AgenticDomeLangGraphFirewall:
         effective_agent_id = self._resolve_agent_id(state, agent_id, self.config.final_agent_id)
 
         try:
-            self._emergency_policy_check(agent_id=effective_agent_id)
-            self._check_rate_limit(f"output:{self.config.tenant_id}:{session_id}:{effective_agent_id}")
-            text = _bounded_text(text, self.config.max_output_chars, "output")
-            response = await self._client_call(
-                ("mesh_validate", "meshValidate"),
-                agent_id=effective_agent_id,
-                session_id=session_id,
-                direction="output",
-                text=text,
-                platform=self.config.platform,
-                redact_pii=self.config.redact_pii,
-                redact_secrets=self.config.redact_secrets,
-                block_on_sensitive_output=self.config.block_on_sensitive_output,
-                policy_context=self._merged_policy_context(
-                    state,
-                    agent_id=effective_agent_id,
-                    default_request_purpose=request_purpose,
-                    extra={
-                        "redact_pii": self.config.redact_pii,
-                        "redact_secrets": self.config.redact_secrets,
-                        "block_on_sensitive_output": self.config.block_on_sensitive_output,
-                    },
-                ),
+            response = await self._validate_output_text(
+                state, text, agent_id=effective_agent_id, session_id=session_id, request_purpose=request_purpose,
             )
 
             envelope = _extract_result(response)
@@ -2092,7 +2104,16 @@ class AgenticDomeLangGraphFirewall:
             if _state_ns(working).get("blocked"):
                 return working
 
-            result = await self._invoke_callable(tool_node, working, *args, **kwargs)
+            native_node = getattr(tool_node, "__self__", tool_node)
+            scope = getattr(native_node, "_agenticdome_auto_scope", None)
+            if scope is None:
+                result = await self._invoke_callable(tool_node, working, *args, **kwargs)
+            else:
+                token = _manual_tool_node.set((scope, sanitize_tool_output, effective_agent_id, working.get("session_id")))
+                try:
+                    result = await self._invoke_callable(tool_node, working, *args, **kwargs)
+                finally:
+                    _manual_tool_node.reset(token)
             merged = self._merge_state(working, result)
 
             if sanitize_tool_output:
@@ -2228,6 +2249,12 @@ class AgenticDomeLangChainMiddleware:
 
     def _state_from_tool_request(self, request: Any) -> AgentState:
         tool_call = self._extract_tool_call(request)
+        request_state = _safe_getattr(request, "state")
+        request_policy_context = (
+            request_state.get("policy_context")
+            if isinstance(request_state, dict) and isinstance(request_state.get("policy_context"), dict)
+            else None
+        )
         session_id = _safe_str(
             _safe_getattr(request, "session_id")
             or _safe_getattr(request, "run_id")
@@ -2241,10 +2268,13 @@ class AgenticDomeLangChainMiddleware:
             "policy_context": {
                 "request_purpose": "langchain_tool_authorization",
                 "middleware": self.name,
+                **(request_policy_context if request_policy_context and request_policy_context.get("agenticdome_canary") is True else {}),
             },
         }
         if session_id:
             state["session_id"] = session_id
+        if isinstance(request_state, dict) and request_state.get("workload_uuid"):
+            state["workload_uuid"] = _safe_str(request_state.get("workload_uuid"))
         return state
 
     def _extract_tool_call(self, request: Any) -> Dict[str, Any]:

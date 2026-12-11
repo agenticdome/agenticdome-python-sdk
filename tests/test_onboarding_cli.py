@@ -25,6 +25,87 @@ from agenticdome_sdk.onboarding_cli import (
 REAL_COPILOT_ANALYSIS = onboarding_cli._copilot_semantic_analysis
 
 
+def test_detect_suggests_a_launch_command_without_running_or_editing_the_app(tmp_path, monkeypatch, capsys):
+    source = "from fastapi import FastAPI as CreateApp\nimport langgraph\nimport smolagents\napp = CreateApp()\n"
+    entry = tmp_path / "main.py"
+    entry.write_text(source)
+
+    def unexpected_analysis(*args, **kwargs):
+        pytest.fail("detect must stay offline")
+
+    monkeypatch.setattr(onboarding_cli, "_copilot_semantic_analysis", unexpected_analysis)
+    assert main(["--path", str(tmp_path), "detect"]) == 0
+
+    output = capsys.readouterr().out
+    assert "FastAPI app (main:app)" in output
+    assert "LangGraph" in output
+    assert "agenticdome run -- uvicorn main:app" in output
+    assert "Automatic hook candidate: LangGraph" in output
+    assert "Framework | Input | Model call | Tool call | Tool result | Handoff | Retrieval | Output" in output
+    assert "Automatic hook candidate: Hugging Face smolagents" in output
+    assert "smolagents needs an explicit integration" not in output
+    assert "Plain Python tool functions need an explicit SDK attachment" in output
+    assert inspect_repository(tmp_path, remote_analysis=False)["launch_target"] == "main:app"
+    assert entry.read_text() == source
+    assert list(tmp_path.iterdir()) == [entry]
+
+
+def test_detect_includes_last_reported_surface_modes_without_running_the_app(tmp_path, monkeypatch, capsys):
+    from agenticdome_sdk import _hook_status
+
+    (tmp_path / "app.py").write_text("import crewai\nraise RuntimeError('fixture must not run')\n")
+    monkeypatch.setattr(_hook_status, "status", lambda _root: {"workers": [
+        {"launch_id": "old", "started_at": 1, "hooked": [{"framework": "crewai", "surface": "input", "mode": "enforce"}]},
+        {"launch_id": "new", "started_at": 2, "hooked": [{"framework": "crewai", "surface": "tool_result", "mode": "observe"}],
+         "disabled": [{"framework": "crewai", "surface": "tool_call"}]},
+    ]})
+
+    assert main(["--path", str(tmp_path), "detect"]) == 0
+    text = capsys.readouterr().out
+    assert "Not reported | Not reported | Off | Attached · observe" in text
+    assert "Attached · enforce" not in text
+
+
+def test_detect_lists_openai_agents_additional_native_surfaces(tmp_path, capsys):
+    (tmp_path / "app.py").write_text("from agents import Agent\n")
+    (tmp_path / "requirements.txt").write_text("openai-agents\n")
+
+    assert main(["--path", str(tmp_path), "detect"]) == 0
+
+    text = capsys.readouterr().out
+    assert "FunctionTool.tool_output_guardrails" in text
+    assert "Agent.input_guardrails" in text
+    assert "Agent.output_guardrails" in text
+
+
+def test_detect_displays_typescript_mcp_worker_surface_report(tmp_path, monkeypatch, capsys):
+    from agenticdome_sdk import _hook_status
+
+    (tmp_path / "package.json").write_text('{"dependencies": {"@modelcontextprotocol/sdk": "1.32.1"}}')
+    (tmp_path / "app.ts").write_text("import { Client } from '@modelcontextprotocol/sdk/client';\n")
+    monkeypatch.setattr(_hook_status, "status", lambda _root: {"workers": [
+        {"launch_id": "fixture", "started_at": 2,
+         "disabled": [{"framework": "mcp-ts", "surface": "tool_call"}],
+         "not_available": [{"framework": "mcp-ts", "surface": "model_call"}]},
+    ]})
+
+    assert main(["--path", str(tmp_path), "detect"]) == 0
+
+    text = capsys.readouterr().out
+    assert "Automatic hook candidate: MCP (TypeScript) Client.callTool." in text
+    assert "ClientSession.call_tool" not in text
+    assert "MCP (TypeScript) | Not reported | Unavailable | Off" in text
+
+
+def test_detect_keeps_the_existing_start_command_when_multiple_apps_exist(tmp_path, capsys):
+    (tmp_path / "main.py").write_text("import fastapi\napp = fastapi.FastAPI()\n")
+    (tmp_path / "app.py").write_text("from fastapi import FastAPI\napp = FastAPI()\n")
+
+    assert main(["--path", str(tmp_path), "detect"]) == 0
+    assert "agenticdome run -- <your current start command>" in capsys.readouterr().out
+    assert "launch_target" not in inspect_repository(tmp_path, remote_analysis=False)
+
+
 @pytest.mark.parametrize('method', ['execute_http', 'execute_graphql'])
 def test_exact_action_helpers_are_recognised_without_claiming_live_ownership(tmp_path, method):
     from agenticdome_sdk.existing_integration import detect_existing_integration

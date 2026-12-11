@@ -1,13 +1,13 @@
 {
     "schema": "agenticdome.catalog-snapshot.v1",
     "catalog_schema": "agenticdome.hook-catalog.v1",
-    "verified_at": "2026-12-04",
-    "python_sdk_version": "1.2.52",
+    "verified_at": "2026-12-11",
+    "python_sdk_version": "1.2.53",
     "published_packages": {
         "agenticdome-python-sdk": {
             "registry": "pypi",
-            "version": "1.2.52",
-            "url": "https://pypi.org/project/agenticdome-python-sdk/1.2.52/"
+            "version": "1.2.53",
+            "url": "https://pypi.org/project/agenticdome-python-sdk/1.2.53/"
         },
         "agenticdome-sdk": {
             "registry": "npm",
