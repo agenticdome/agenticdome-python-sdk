@@ -25,15 +25,19 @@ is the reviewed fallback when automatic hooks do not own the boundary.
 | MCP host / gateway | [MCP](../mcp-integration.md) | JSON-RPC forwarding and returned content |
 | Custom Python | [Custom Python](custom-python.md) | Application-owned prompt/tool/output boundary |
 
-## Shared keyless-first path
+## Shared production path
 
 1. Install the matching package extra.
 2. Run `AGENTICDOME_MODE=local_sim` with one allowed and one blocked fixed
    scenario to understand the SDK decision flow. This deterministic offline
    demo does not import or execute the selected framework and is not runtime
    assurance evidence.
-3. Use browser-approved workload login or an approved federation rule:
-   `agenticdome login --scope workload:login --workload <workload-uuid>`.
+3. Give the running process its runtime credential. Run
+   `agenticdome connect --workload-name "<workload-name>"` once in the workload
+   folder (browser approval; it links the folder so signed startup reports reach
+   the portal), then set `AGENTICDOME_API_BASE`, `AGENTICDOME_TENANT_ID` and
+   `AGENTICDOME_API_KEY` where the workload starts, with the key loaded from your
+   secret manager.
 4. Start the workload through `agenticdome run -- <your existing command>` and
    review the startup hook report. Plain custom Python tools still need the
    reviewed decorator or a Gateway route.
@@ -41,9 +45,14 @@ is the reviewed fallback when automatic hooks do not own the boundary.
    framework path before production, then run SDK Assurance and Performance
    Smoke.
 
-Runtime/SDK API keys remain a legacy fallback for clients that cannot use
-browser-approved login or workload federation. A copied key is credential evidence
-only; it does not prove attachment, runtime decisions or enforcement.
+Keyless option: on Kubernetes, AWS Lambda, Google Cloud Run or Azure, an approved
+workload federation rule (platform rollout, starting in observe mode) lets the
+workload prove its identity with its platform token instead of
+`AGENTICDOME_API_KEY`; see [workload federation](../workload-federation.md).
+`agenticdome login --scope workload:login` records a browser-approved developer
+session for a workload; it does not supply the running process with a credential.
+A key or federated identity is credential evidence only; it does not prove
+attachment, runtime decisions or enforcement.
 
 For managed service, AgenticDome assigns the runtime in the customer's selected
 supported geographic region, subject to availability. Under a Sovereign

@@ -19,14 +19,22 @@ The exchange validates signature, issuer, audience, validity time and the config
 
 ## SDK path
 
-For a registered workload:
+Federation applies to workloads that start with a platform identity: Kubernetes
+service accounts, AWS IAM roles (Lambda), Google Cloud Run service accounts,
+Azure Managed Identity, or generic OIDC tokens. Set the identity variables from
+your platform rollout (`AGENTICDOME_IDENTITY_DEPLOYMENT` and the provider or
+token file) together with `AGENTICDOME_API_BASE` and `AGENTICDOME_TENANT_ID`,
+then start the workload as usual:
 
 ```bash
-agenticdome login --scope workload:login --workload <workload-uuid>
 agenticdome run -- python app.py
 ```
 
-When federation is configured, the SDK can use the workload proof instead of a Runtime API key for guarded runtime calls. If the proof source is missing or rejected, follow the tenant's configured fail mode and keep the app in observe unless the tenant explicitly chose a stricter posture.
+When federation is configured, the SDK uses the workload proof instead of a Runtime API key for guarded runtime calls.
+Outside those platforms (a laptop, VM or plain server), the running process
+needs `AGENTICDOME_API_KEY`. `agenticdome login --scope workload:login` records
+a browser-approved developer session for a workload; it does not supply the
+running process with a credential. If the proof source is missing or rejected, follow the tenant's configured fail mode and keep the app in observe unless the tenant explicitly chose a stricter posture.
 
 ## Gateway path
 
@@ -37,7 +45,7 @@ agenticdome login --scope gateway:deploy
 agenticdome gateway up
 ```
 
-Gateway callers should send approved platform identity where available. Runtime API keys remain available for legacy callers and are recorded separately from keyless identity evidence.
+Gateway callers should send approved platform identity where available. Callers without one use a Runtime API key, which is recorded separately from keyless identity evidence.
 
 ## Provider notes
 

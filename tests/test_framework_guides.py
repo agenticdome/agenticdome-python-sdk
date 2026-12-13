@@ -137,7 +137,9 @@ def test_each_framework_guide_is_self_contained_about_live_runtime_configuration
     text = (GUIDE_ROOT / filename).read_text(encoding="utf-8")
     for variable in ("AGENTICDOME_API_BASE", "AGENTICDOME_TENANT_ID"):
         assert variable in text, f"{filename}: missing {variable} production configuration"
-    assert "agenticdome login --scope workload:login" in text, f"{filename}: missing approved workload login"
+    assert "agenticdome connect --workload-name" in text, f"{filename}: missing one-time agenticdome connect"
+    assert "AGENTICDOME_API_KEY" in text, f"{filename}: missing the runtime credential"
+    assert "agenticdome login --scope workload:login" not in text, f"{filename}: workload login does not give the runtime a credential"
     assert "federation" in text.lower(), f"{filename}: missing unattended workload federation"
     assert "application-owned" in text.lower(), f"{filename}: application-owned inputs are not explained"
 

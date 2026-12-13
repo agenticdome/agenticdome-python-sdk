@@ -202,21 +202,23 @@ servers, direct transports, browser/API routes and configs restored with
 
 ## Connect to live tenant policy
 
-Use browser-approved workload login or an approved workload federation rule for
-new MCP host and wrapper deployments:
+The running MCP host or wrapper needs a runtime credential: the Runtime / SDK
+key below, or, on Kubernetes, Lambda, Cloud Run or Azure, an approved workload
+federation rule configured for the exact MCP host, Gateway route or local
+wrapper.
 
 ```bash
-agenticdome login --scope workload:login --workload <workload-uuid>
+agenticdome connect --workload-name "<workload-name>"   # once, in the workload folder
 agenticdome mcp verify
 ```
 
-For unattended runtime start, configure the tenant-approved federation source
-for the exact MCP host, Gateway route or local wrapper. The exchanged workload
+`agenticdome login --scope workload:login` records a browser-approved developer
+session only; it does not give the running process a credential. The exchanged workload
 identity is credential evidence only; it does not prove that an MCP route is
 protected until retained traffic and decision evidence exist for that route.
 
-Runtime/SDK API keys remain a legacy fallback when keyless identity is not
-available. Obtain these values from the AgenticDome activation experience:
+Outside federated platforms, use a Runtime / SDK key. Obtain these values from
+the AgenticDome activation experience:
 
 - the tenant's assigned **runtime sidecar URL**;
 - a tenant-scoped **Runtime / SDK key**;

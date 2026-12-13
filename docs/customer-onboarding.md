@@ -2,9 +2,9 @@
 
 Start in **Customer Control Panel → Activate Action Firewall → Core
 Config**. Core Config confirms the common foundation—subscription, assigned
-runtime and the browser-approved or federated identity path—then asks which
-outcomes you want. A Runtime/SDK key remains available for legacy deployments,
-but it is not the recommended starting point:
+runtime and the workload's credential (a Runtime/SDK key, or federated
+workload identity on Kubernetes, Lambda, Cloud Run or Azure)—then asks which
+outcomes you want:
 
 - **Developer Integration** for Python, TypeScript, MCP, agent-framework or
   custom application code;
@@ -51,10 +51,15 @@ Replace `python app.py` with the command that starts the workload. Then run
 A real tool decision, canary proof or retained runtime verdict is
 required before the portal labels a decision path proven.
 Zero-code setup covers supported automatic hooks and routed Gateway traffic; plain custom tool functions still need a reviewed decorator or Gateway route.
-When an operator needs an explicit workload-bound credential, use
-`agenticdome login --scope workload:login --workload <workload-uuid>` for the
-same workload. The scoped login is connection and identity evidence only; it
-does not replace hook, runtime decision or canary proof evidence.
+The running process needs `AGENTICDOME_API_BASE`, `AGENTICDOME_TENANT_ID` and
+`AGENTICDOME_API_KEY` (from your secret manager), or, on Kubernetes, Lambda,
+Cloud Run or Azure, an approved workload federation rule instead of the key.
+Run `agenticdome connect --workload-name "<workload-name>"` once in the workload
+folder so signed startup reports reach the portal.
+`agenticdome login --scope workload:login --workload <workload-uuid>` records a
+browser-approved developer session for the same workload. It is connection
+evidence only: it does not give the running process a credential and does not
+replace hook, runtime decision or canary proof evidence.
 
 ## Recommended Gateway path
 
@@ -70,9 +75,9 @@ The console checklist then waits for a signed sidecar heartbeat, caller identity
 evidence, a reviewed route, one forwarded request and a retained Gateway
 decision. The Gateway self-test proves the sidecar decision path, not every customer route.
 Each customer route still needs its own traffic and enforcement
-evidence before the portal can call that route proven or enforcing. Runtime API keys remain
-available for legacy clients that cannot send approved workload identity yet.
-The keyless path removes copied keys from the recommended setup; a retained legacy credential is fallback identity evidence, not proof that a route or SDK hook is protected.
+evidence before the portal can call that route proven or enforcing. Callers that
+cannot send approved workload identity use a Runtime API key. Either credential
+is identity evidence only, not proof that a route or SDK hook is protected.
 For a Gateway deployment session that should only enrol a sidecar, use
 `agenticdome login --scope gateway:deploy` before `agenticdome gateway up`.
 That scoped login proves deployment intent for the assigned tenant; route

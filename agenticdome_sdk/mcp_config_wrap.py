@@ -40,6 +40,13 @@ HEADER_SENSITIVE_RE = re.compile(
 )
 MCP_STDIO_MAX_FRAME_BYTES = 8 * 1024 * 1024
 MCP_STDIO_MAX_HEADER_BYTES = 64 * 1024
+DEFAULT_GATEWAY_TOKEN_ENV = "AGENTICDOME_GATEWAY_TOKEN"
+GATEWAY_TOKEN_ENV_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
+# A config value that is only a client-side variable reference, optionally after an auth scheme.
+# VS Code and Cursor resolve ${env:NAME} and ${input:NAME}; other clients use ${NAME}.
+VARIABLE_REFERENCE_VALUE_RE = re.compile(
+    r"(?:(?:Bearer|Basic|Token)\s+)?\$\{(?:env:|input:)?[A-Za-z_][A-Za-z0-9_.-]{0,127}\}"
+)
 LOCAL_STATE_GITIGNORE_ENTRIES = ("mcp-wrap-manifest.json", "mcp-wrap-backups/")
 
 
@@ -493,6 +500,63 @@ def _server_name_has_secret(value: str) -> bool:
     return _decoded_contains_basic_secret(value) or _redacted_text(value) != value
 
 
+def _without_variable_reference_values(text: str) -> str:
+    """Drop JSON/TOML fields whose value is only a client-side variable reference.
+
+    A reference such as ``"Authorization": "Bearer ${env:CRM_TOKEN}"`` names where the
+    client reads the credential; the config file (and so its backup) holds no secret.
+    Keys that themselves look like secrets are kept so they are still refused.
+    """
+
+    def neutral(match: "re.Match[str]") -> str:
+        key = match.group("key")
+        if _decoded_contains_basic_secret(key):
+            return match.group(0)
+        return '"agenticdome_variable_reference": "reference"'
+
+    text = re.sub(
+        r'(?P<q>["\']?)(?P<key>[A-Za-z0-9_.-]{1,128})(?P=q)\s*[:=]\s*"(?P<value>[^"\\\n]{1,200})"',
+        lambda match: neutral(match) if VARIABLE_REFERENCE_VALUE_RE.fullmatch(match.group("value")) else match.group(0),
+        text,
+    )
+    # Booleans and null are never credentials (VS Code declares secret inputs with "password": true).
+    return re.sub(
+        r'(?P<q>["\']?)(?P<key>[A-Za-z0-9_.-]{1,128})(?P=q)\s*[:=]\s*(?:true|false|null)(?=\s*[,}\]\n]|\s*$)',
+        neutral,
+        text,
+    )
+
+
+def _config_contains_inline_secret(text: str) -> bool:
+    return _contains_inline_secret(_without_variable_reference_values(text))
+
+
+def _validated_gateway_token_env(name: str) -> str:
+    if not GATEWAY_TOKEN_ENV_RE.fullmatch(name or ""):
+        raise ValueError("Use an environment variable name (letters, digits and underscores) for the Gateway credential")
+    return name
+
+
+def _is_sensitive_header_name(name: str) -> bool:
+    return bool(HEADER_SENSITIVE_RE.fullmatch(str(name)))
+
+
+def _gateway_credential_headers(server: Dict[str, Any], token_env: str) -> Dict[str, Any]:
+    """Headers for a wrapped HTTP server: upstream credentials removed, Gateway credential referenced.
+
+    The upstream MCP server's own credential must not be sent to the Gateway; the Gateway
+    holds the upstream credential for the route. The client resolves the reference at runtime.
+    """
+    original = server.get("headers")
+    headers = {
+        key: value
+        for key, value in (original.items() if isinstance(original, dict) else [])
+        if not _is_sensitive_header_name(key)
+    }
+    headers["Authorization"] = "Bearer ${env:" + token_env + "}"
+    return headers
+
+
 def _contains_inline_secret(text: str) -> bool:
     if _redacted_text(text) != text:
         return True
@@ -707,7 +771,14 @@ def _preflight_wrap_backups(
             raise ValueError("The MCP wrap backup path already exists without a manifest entry; refusing to overwrite it")
 
 
-def _wrapped_stdio_server(root: Path, manifest: Path, config_path: Path, gateway_url: str, server_name: str) -> Dict[str, Any]:
+def _wrapped_stdio_server(
+    root: Path,
+    manifest: Path,
+    config_path: Path,
+    gateway_url: str,
+    server_name: str,
+    gateway_token_env: str = DEFAULT_GATEWAY_TOKEN_ENV,
+) -> Dict[str, Any]:
     selector_args = (
         ["--server-sha256", hashlib.sha256(server_name.encode()).hexdigest()]
         if _server_name_has_secret(server_name)
@@ -726,6 +797,7 @@ def _wrapped_stdio_server(root: Path, manifest: Path, config_path: Path, gateway
             "--gateway-url",
             _route_url(gateway_url, server_name),
             *selector_args,
+            *(["--gateway-token-env", gateway_token_env] if gateway_token_env != DEFAULT_GATEWAY_TOKEN_ENV else []),
         ],
         "env": {
             "AGENTICDOME_MCP_WRAPPED": "1",
@@ -741,9 +813,11 @@ def wrap_configs(
     configs: Sequence[Path] | None = None,
     servers: Sequence[str] | None = None,
     apply: bool = False,
+    gateway_token_env: str = DEFAULT_GATEWAY_TOKEN_ENV,
 ) -> Dict[str, Any]:
     root = root.resolve()
     gateway_url = _validated_gateway_base(gateway_url)
+    gateway_token_env = _validated_gateway_token_env(gateway_token_env)
     selected_servers = _normalized_selection(servers or [])
     explicit_configs = _validate_explicit_config_paths(root, configs) if configs else []
     candidates = _unique_candidates([ConfigCandidate(path, "explicit") for path in explicit_configs] if configs else known_config_paths(project_root=root))
@@ -791,7 +865,7 @@ def wrap_configs(
         if route_collisions:
             changes.append({"path": str(path), "client": candidate.client, "changed": False, "reason": "route_name_collision", "skipped": route_collisions})
             continue
-        if apply and _contains_inline_secret(original.decode("utf-8", errors="replace")):
+        if apply and _config_contains_inline_secret(original.decode("utf-8", errors="replace")):
             skipped = []
             for name, server in servers_map.items():
                 server_name = str(name)
@@ -833,10 +907,19 @@ def wrap_configs(
                     updated["serverUrl"] = _route_url(gateway_url, server_name)
                 else:
                     updated["url"] = _route_url(gateway_url, server_name)
+                if path.suffix == ".toml":
+                    for key in ("bearer_token_env_var",):
+                        updated.pop(key, None)
+                    for key in ("http_headers", "env_http_headers"):
+                        if isinstance(updated.get(key), dict):
+                            updated[key] = {k: v for k, v in updated[key].items() if not _is_sensitive_header_name(k)}
+                    updated["bearer_token_env_var"] = gateway_token_env
+                else:
+                    updated["headers"] = _gateway_credential_headers(server, gateway_token_env)
                 servers_map[name] = updated
                 wrapped_servers.append(server_name)
             elif transport == "stdio":
-                updated = _wrapped_stdio_server(root, _manifest_path(root), path, gateway_url, server_name)
+                updated = _wrapped_stdio_server(root, _manifest_path(root), path, gateway_url, server_name, gateway_token_env)
                 updated["agenticdome_wrapped"] = True
                 updated["agenticdome_original_transport"] = "stdio"
                 updated["agenticdome_original_command_sha256"] = hashlib.sha256(
@@ -1021,11 +1104,14 @@ def _stdio_gateway_spec(
     return _validated_gateway_base(gateway_url), cwd, command
 
 
-def _read_stdio_frame(source: Any) -> bytes:
+def _read_stdio_frame(source: Any, first_line: bytes | None = None) -> bytes:
     headers: Dict[str, str] = {}
     header_bytes = 0
     while True:
-        line = source.readline()
+        if first_line is not None:
+            line, first_line = first_line, None
+        else:
+            line = source.readline()
         if line == b"":
             return b""
         header_bytes += len(line)
@@ -1059,8 +1145,101 @@ def _write_stdio_frame(sink: Any, payload: bytes) -> None:
     sink.flush()
 
 
-def _stdio_gateway_headers(payload: bytes, state: Dict[str, str]) -> Dict[str, str]:
+def _read_stdio_message(source: Any) -> Tuple[bytes, str]:
+    """Read one MCP stdio message and report its framing.
+
+    The MCP stdio transport is newline-delimited JSON (Claude Desktop, Cursor, VS Code).
+    Older clients use LSP-style Content-Length frames; both are accepted.
+    """
+    while True:
+        line = source.readline(MCP_STDIO_MAX_FRAME_BYTES + 1)
+        if line == b"":
+            return b"", "ndjson"
+        if len(line) > MCP_STDIO_MAX_FRAME_BYTES:
+            raise ValueError("MCP stdio message exceeds the local AgenticDome frame limit")
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped[:1] in {b"{", b"["}:
+            return stripped, "ndjson"
+        return _read_stdio_frame(source, first_line=line), "content-length"
+
+
+def _write_stdio_message(sink: Any, payload: bytes, framing: str) -> None:
+    if framing != "ndjson":
+        _write_stdio_frame(sink, payload)
+        return
+    try:
+        line = json.dumps(json.loads(payload.decode("utf-8")), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        line = b" ".join(payload.split())
+    sink.write(line + b"\n")
+    sink.flush()
+
+
+def _gateway_token_allowed_over(gateway_url: str) -> bool:
+    parsed = urlsplit(gateway_url)
+    if parsed.scheme == "https":
+        return True
+    host = (parsed.hostname or "").lower()
+    try:
+        address = ipaddress.ip_address(host)
+        return address.is_loopback or address.is_private
+    except ValueError:
+        pass
+    return "." not in host or host.endswith((".internal", ".local", ".localhost"))
+
+
+def _stdio_gateway_token(token_env: str, gateway_url: str) -> str:
+    """Read the Gateway credential from NAME, or from the file named by NAME_FILE.
+
+    Desktop apps often start without the shell environment, so the _FILE form lets a
+    config point at a private token file without the token itself being written there.
+    """
+    token_env = _validated_gateway_token_env(token_env)
+    token = os.environ.get(token_env, "").strip()
+    token_file = os.environ.get(token_env + "_FILE", "").strip()
+    if not token and token_file:
+        try:
+            token = Path(token_file).expanduser().read_text(encoding="utf-8").strip()
+        except OSError as exc:
+            raise ValueError(f"AgenticDome could not read the Gateway credential file named by {token_env}_FILE") from exc
+    if not token:
+        return ""
+    if _has_whitespace_or_control(token) or len(token) > 16384:
+        raise ValueError(f"The Gateway credential in {token_env} is not a single bearer token")
+    if not _gateway_token_allowed_over(gateway_url):
+        raise ValueError("AgenticDome sends the Gateway credential only over HTTPS or to a private/loopback Gateway address")
+    return token
+
+
+def _stdio_gateway_error(payload: bytes, status: int, body: bytes) -> bytes:
+    """A JSON-RPC error for the client when the Gateway refuses a request, or b"" for notifications."""
+    try:
+        request = json.loads(payload.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return b""
+    if not isinstance(request, dict) or "id" not in request:
+        return b""
+    try:
+        reply = json.loads(body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        reply = None
+    if isinstance(reply, dict) and isinstance(reply.get("error"), dict):
+        error = reply["error"]
+    else:
+        detail = reply.get("detail") or reply.get("message") if isinstance(reply, dict) else ""
+        message = f"AgenticDome Gateway refused the request (HTTP {status})"
+        if isinstance(detail, str) and detail:
+            message += ": " + _redacted_text(detail)[:300]
+        error = {"code": -32001, "message": message}
+    return json.dumps({"jsonrpc": "2.0", "id": request.get("id"), "error": error}, separators=(",", ":")).encode("utf-8")
+
+
+def _stdio_gateway_headers(payload: bytes, state: Dict[str, str], token: str = "") -> Dict[str, str]:
     headers = {"Accept": "application/json", "Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
     protocol_version = state.get("mcp-protocol-version", "")
     session_id = state.get("mcp-session-id", "")
     try:
@@ -1111,6 +1290,7 @@ def stdio_gateway_shim(argv: Sequence[str]) -> int:
     selector = parser.add_mutually_exclusive_group(required=True)
     selector.add_argument("--server")
     selector.add_argument("--server-sha256")
+    parser.add_argument("--gateway-token-env", default=DEFAULT_GATEWAY_TOKEN_ENV)
     args = parser.parse_args(argv)
     try:
         gateway_url, cwd, _command = _stdio_gateway_spec(
@@ -1120,23 +1300,31 @@ def stdio_gateway_shim(argv: Sequence[str]) -> int:
             args.server or "",
             args.server_sha256 or "",
         )
+        token = _stdio_gateway_token(args.gateway_token_env, gateway_url)
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
     if cwd:
         os.chdir(cwd)
-    session = _direct_gateway_session()
+    return _stdio_gateway_loop(sys.stdin.buffer, sys.stdout.buffer, _direct_gateway_session(), gateway_url, token)
+
+
+def _stdio_gateway_loop(source: Any, sink: Any, session: Any, gateway_url: str, token: str = "") -> int:
     state: Dict[str, str] = {}
     while True:
-        payload = _read_stdio_frame(sys.stdin.buffer)
+        payload, framing = _read_stdio_message(source)
         if not payload:
             return 0
-        response = session.post(gateway_url, data=payload, headers=_stdio_gateway_headers(payload, state), timeout=(5, 60), allow_redirects=False)
+        response = session.post(gateway_url, data=payload, headers=_stdio_gateway_headers(payload, state, token), timeout=(5, 60), allow_redirects=False)
         if 300 <= response.status_code < 400:
             raise SystemExit("AgenticDome MCP Gateway refused an upstream redirect")
-        response.raise_for_status()
+        if response.status_code >= 400:
+            error = _stdio_gateway_error(payload, response.status_code, response.content or b"")
+            if error:
+                _write_stdio_message(sink, error, framing)
+            continue
         _stdio_gateway_record_response_headers(response.headers, state)
         if response.content:
-            _write_stdio_frame(sys.stdout.buffer, response.content)
+            _write_stdio_message(sink, response.content, framing)
 
 
 def stdio_shim(argv: Sequence[str]) -> int:

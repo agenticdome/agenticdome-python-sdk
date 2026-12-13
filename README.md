@@ -94,13 +94,17 @@ hooks and the existing Gateway integration for supported network tools.
 ## Three-command SDK path
 
 For a workload already registered in the AgenticDome console, start with the
-path the onboarding checklist expects. The browser-approved login keeps API keys
-out of the terminal, and `agenticdome run --` leaves the application source
-unchanged.
+path the onboarding checklist expects. `agenticdome connect` links the folder
+with a browser approval so signed startup reports reach the portal, and
+`agenticdome run --` leaves the application source unchanged. The running
+process reads its runtime credential from the environment.
 
 ```bash
 pip install agenticdome-python-sdk
-agenticdome login
+agenticdome connect --workload-name "<workload-name>"   # once
+export AGENTICDOME_API_BASE="<assigned-runtime-url>"
+export AGENTICDOME_TENANT_ID="<tenant-id>"
+export AGENTICDOME_API_KEY="<runtime-sdk-key-from-your-secret-manager>"
 agenticdome run -- python app.py
 ```
 
@@ -109,11 +113,12 @@ attached and which did not. Treat that hook report as attachment evidence only:
 run a harmless real tool path or the available canary proof before claiming a
 decision path is proven. Use the [workload federation guide](docs/workload-federation.md)
 when the runtime can exchange Kubernetes, GitHub Actions, AWS, Google Compute
-Engine or generic OIDC proof instead of carrying a Runtime API key.
+Engine or generic OIDC proof instead of carrying a Runtime API key; that
+federated identity replaces only `AGENTICDOME_API_KEY`.
 Zero-code setup covers supported automatic hooks and routed Gateway traffic; plain custom tool functions still need a reviewed decorator or Gateway route.
 
-For rollout review, keep the SDK evidence handoff together: browser-approved
-login or federation, workload identity proof or retained legacy credential
+For rollout review, keep the SDK evidence handoff together: the connected
+workload, federated workload identity proof or Runtime API key credential
 evidence, startup hook report, retained real runtime decisions, canary proof and
 exact-tool replay plus manager approval evidence. That bundle supports only the SDK checklist
 for this workload. It does not prove a Gateway route.
@@ -125,7 +130,7 @@ API, GraphQL or A2A call and the application can send that traffic through an
 assigned sidecar.
 
 ```bash
-agenticdome login
+agenticdome login --scope gateway:deploy
 agenticdome gateway up
 ```
 
@@ -135,7 +140,7 @@ needs its own retained forwarded request, shared Action Firewall decision and
 reviewed route-enforcement evidence before the portal can label that route
 proven or enforcing. The built-in Gateway self-test proves the sidecar decision
 path, not every customer route.
-Legacy Runtime API keys remain a fallback credential path where keyless identity is not available; they are not route traffic, decision or enforcement evidence.
+Runtime API keys are the credential wherever federated workload identity is not configured; like federated identity, they are not route traffic, decision or enforcement evidence.
 
 For Gateway rollout review, keep the route evidence handoff together: signed
 sidecar heartbeat, caller identity, reviewed route record, forwarded request,
@@ -322,9 +327,10 @@ agenticdome login --scope gateway:deploy --portal https://www.agenticdome.io
 ```
 
 A tenant manager signs in and approves the displayed access using the code from
-the terminal. For a registered workload, use
-`agenticdome login --scope workload:login --workload <workload-uuid>` with the
-appropriate portal URL. An access token lasts up to 15 minutes and can be
+the terminal. `agenticdome login --scope workload:login --workload <workload-uuid>`
+records the same kind of approved developer session for a registered workload;
+it does not give the running workload a credential (use the Runtime API key or
+workload federation for that). An access token lasts up to 15 minutes and can be
 renewed for up to seven days.
 
 Install `agenticdome-python-sdk[login]` to enable OS keychain support. If an OS
@@ -354,9 +360,9 @@ required-versus-optional workflow.
 ### 5. Connect the same integration to AgenticDome
 
 When you are ready to test real tenant policy, remove `AGENTICDOME_MODE=local_sim`
-and use browser-approved login or workload federation for the standard path. If
-the workload is using the advanced legacy key fallback, obtain the assigned
-runtime sidecar URL, Runtime/SDK API key and tenant ID from AgenticDome, and
+and give the process its runtime credential. Obtain the assigned runtime
+sidecar URL, Runtime/SDK API key and tenant ID from AgenticDome (on Kubernetes,
+Lambda, Cloud Run or Azure, workload federation can replace the key), and
 configure:
 
 ```bash
@@ -553,8 +559,8 @@ pip install "agenticdome-python-sdk[crewai]"     # or pydanticai, langgraph, ...
 unchanged and reports the framework hooks that attached:
 
 ```bash
-agenticdome login --scope workload:login --workload <workload-uuid>
-agenticdome run -- python app.py
+agenticdome connect --workload-name "<workload-name>"   # once
+agenticdome run -- python app.py      # with AGENTICDOME_API_BASE, _TENANT_ID and _API_KEY set
 agenticdome status
 ```
 
@@ -562,8 +568,8 @@ agenticdome status
 with a retained runtime decision or canary proof before activating enforcement
 or claiming that SDK path is protected.
 
-**Advanced legacy configuration.** If a workload cannot use browser-approved
-login or federation yet, configure the existing runtime variables explicitly.
+**Runtime configuration.** Unless the workload uses federated identity,
+configure the runtime variables explicitly.
 Live clients fail with a configuration error rather than silently running
 unprotected:
 

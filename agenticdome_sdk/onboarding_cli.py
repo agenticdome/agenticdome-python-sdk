@@ -3166,6 +3166,11 @@ def build_parser() -> argparse.ArgumentParser:
     mcp_wrap_parser.add_argument("--config", action="append", help="Specific MCP client config file to inspect; defaults to known local locations.")
     mcp_wrap_parser.add_argument("--server", action="append", help="Specific MCP server name to wrap. Repeat for multiple servers.")
     mcp_wrap_parser.add_argument("--apply", action="store_true", help="Write selected config changes and exact local backups.")
+    mcp_wrap_parser.add_argument(
+        "--gateway-token-env",
+        default="AGENTICDOME_GATEWAY_TOKEN",
+        help="Environment variable the MCP client reads the Gateway credential from (NAME or NAME_FILE). The token itself is never written to the config.",
+    )
     mcp_unwrap_parser = mcp_subparsers.add_parser(
         "unwrap",
         help="Restore MCP client config files from the exact local backups made by mcp wrap.",
@@ -3183,6 +3188,7 @@ def build_parser() -> argparse.ArgumentParser:
     mcp_gateway_shim_selector = mcp_gateway_shim_parser.add_mutually_exclusive_group(required=True)
     mcp_gateway_shim_selector.add_argument("--server")
     mcp_gateway_shim_selector.add_argument("--server-sha256")
+    mcp_gateway_shim_parser.add_argument("--gateway-token-env", default="AGENTICDOME_GATEWAY_TOKEN")
     openclaw_parser = subparsers.add_parser(
         "openclaw",
         help="Inspect and verify the native AgenticDome OpenClaw plugin without changing customer source.",
@@ -3444,6 +3450,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if args.mcp_command == "stdio-gateway-shim":
             shim_args = ["--manifest", args.manifest, "--config", args.config, "--gateway-url", args.gateway_url]
             shim_args.extend(["--server-sha256", args.server_sha256] if args.server_sha256 else ["--server", args.server])
+            shim_args.extend(["--gateway-token-env", args.gateway_token_env])
             return stdio_gateway_shim(shim_args)
         configs = []
         for item in args.config or []:
@@ -3462,7 +3469,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         "Choose at least one MCP server with --server before applying changes. "
                         "Run without --apply to preview candidate servers first."
                     )
-                result = wrap_configs(root, gateway_url=args.gateway_url, configs=configs, servers=args.server or [], apply=args.apply)
+                result = wrap_configs(
+                    root,
+                    gateway_url=args.gateway_url,
+                    configs=configs,
+                    servers=args.server or [],
+                    apply=args.apply,
+                    gateway_token_env=args.gateway_token_env,
+                )
             else:
                 result = unwrap_configs(root, configs=configs, apply=args.apply)
         except (OSError, ValueError, json.JSONDecodeError) as exc:
