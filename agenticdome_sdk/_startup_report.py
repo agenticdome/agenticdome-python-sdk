@@ -57,6 +57,36 @@ def enabled() -> bool:
     return bool(os.getenv("AGENTICDOME_ATTESTATION_KEY_PATH") or Path(".agenticdome/connect-session.json").is_file())
 
 
+def _wire_metadata(entry: dict) -> dict:
+    row = _metadata(entry)
+    # Human explanations stay in the local report. Only bounded reason codes cross the wire.
+    if "reason" in row and not re.fullmatch(r"[a-z_]{1,64}", row["reason"]):
+        row["reason"] = "surface_unavailable"
+    return row
+
+
+def _bound_claims(claims: dict) -> None:
+    from .attestation import canonical_json
+
+    # Keep the signed summary inside the receiver's 32 rows per state and 16 KiB
+    # envelope. Reserve space for the signature and explicit omission counts.
+    omitted = {}
+    ordering = ("not_found", "not_available", "disabled", "skipped", "hooked")
+    for state in ordering:
+        rows = claims.get(state, [])
+        if len(rows) > 32:
+            omitted[state] = len(rows) - 32
+            del rows[32:]
+    size = len(canonical_json(claims))
+    for state in ordering:
+        rows = claims.get(state, [])
+        while rows and size > 14_500:
+            size -= len(canonical_json(rows.pop()))
+            omitted[state] = omitted.get(state, 0) + 1
+    if omitted:
+        claims["omitted_hooks"] = omitted
+
+
 def _metadata(entry: dict) -> dict:
     row = {key: entry[key] for key in ("framework", "entry_point", "reason", "surface", "mode") if key in entry}
     package = entry.get("package", "")
@@ -155,14 +185,19 @@ class StartupReporter:
             "worker_id": self._worker,
             "started_at_ms": int(report["started_at"] * 1000),
             "observed_at_ms": self._observed_at_ms,
-            **{state: [_metadata(hook) for hook in report[state]]
+            **{state: [_wire_metadata(hook) for hook in report[state]]
                for state in ("hooked", "skipped", "not_found", "not_available", "disabled") if state in report},
         }
+        from .client import _sdk_version
+        version = _sdk_version()
+        if re.fullmatch(r"[0-9][0-9A-Za-z.+_-]{0,63}", version):
+            claims["sdk_version"] = version
         if "observe_queue" in report:
             claims["observe_queue"] = report["observe_queue"]
         canary_proof = _canary_proof_summary(report)
         if canary_proof is not None:
             claims["canary_proof"] = canary_proof
+        _bound_claims(claims)
         payload = canonical_json({**claims, "signature": sign_claims(claims, private_key)})
         if len(payload) <= 16_384:
             from urllib.request import HTTPRedirectHandler, Request, build_opener

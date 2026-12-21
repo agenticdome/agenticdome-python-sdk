@@ -96,6 +96,11 @@ def test_startup_report_signs_only_registered_workload_metadata(tmp_path, monkey
     assert claims["workload_uuid"] == workload
     assert claims["tenant_id"] == "fixture-tenant"
     assert claims["sdk"] == "python"
+    try:
+        version = importlib.metadata.version("agenticdome-python-sdk")
+    except importlib.metadata.PackageNotFoundError:
+        version = None
+    assert claims.get("sdk_version") == version
     assert claims["started_at_ms"] <= claims["observed_at_ms"]
     assert "inert-token-never-sent" not in json.dumps(claims)
     assert "pid" not in claims
@@ -360,3 +365,21 @@ print(json.dumps(protect()))
     assert "no separate native retrieval lifecycle" in unavailable["retrieval"]["reason"]
     assert "final response" in unavailable["output"]["reason"]
     assert all("pid" not in row for row in unavailable.values())
+
+
+def test_large_catalog_still_reports_version_and_attached_tools():
+    from agenticdome_sdk._startup_report import _bound_claims, _wire_metadata
+
+    entry = {"framework": "custom-python", "entry_point": "app.lookup", "reason": "explicit_decorator"}
+    claims = {"sdk_version": "1.2.55", "hooked": [_wire_metadata(entry)],
+              "not_available": [_wire_metadata({**entry, "reason": "This surface is unavailable."})],
+              "not_found": [{"framework": "fixture", "entry_point": "x" * 240} for _ in range(144)],
+              "disabled": [{"framework": "fixture", "entry_point": "y" * 240} for _ in range(60)]}
+    _bound_claims(claims)
+    assert len(canonical_json(claims)) < 15000
+    assert claims["hooked"] == [entry]
+    assert claims["sdk_version"] == "1.2.55"
+    assert claims["not_available"][0]["reason"] == "surface_unavailable"
+    for state, total in (("not_found", 144), ("disabled", 60)):
+        assert len(claims[state]) <= 32
+        assert len(claims[state]) + claims["omitted_hooks"][state] == total

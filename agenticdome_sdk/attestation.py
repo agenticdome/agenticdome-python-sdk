@@ -86,6 +86,7 @@ def build_hook_manifest(
         "manifest_id": str(uuid.uuid4()),
         "build_sha256": build_sha256,
         "sdk_checksum": sdk_checksum,
+        "sdk": "python",
         "sdk_version": sdk_version,
         "framework_versions": framework_versions or {},
         "expected_hooks": sorted(set(str(item) for item in expected_hooks if item)),
@@ -185,10 +186,11 @@ class RuntimeCoverageAttestor:
         if not all(values.values()):
             return None
         key = Path(values["AGENTICDOME_ATTESTATION_KEY_PATH"]).read_text(encoding="ascii")
+        from .client import _sdk_version
         declarations = os.getenv("AGENTICDOME_DIRECT_SECRET_DESTINATIONS")
         return cls(portal=values["AGENTICDOME_CONTROL_PLANE_URL"], tenant_id=values["AGENTICDOME_TENANT_ID"],
                    workload_uuid=values["AGENTICDOME_WORKLOAD_UUID"], deployment_id=values["AGENTICDOME_DEPLOYMENT_ID"],
-                   private_key_pem=key, expected_hooks=expected_hooks, sdk_version=os.getenv("AGENTICDOME_SDK_VERSION", "unknown"),
+                   private_key_pem=key, expected_hooks=expected_hooks, sdk_version=_sdk_version(),
                    high_impact_actions=high_impact_actions,
                    egress_allowlist_sha256=os.getenv("AGENTICDOME_EGRESS_ALLOWLIST_SHA256") or None,
                    # An unrecognised value is not reported (it then counts as observing), never guessed as enforce.
