@@ -23,7 +23,7 @@ from typing import Any, Callable, Dict, Iterable, Optional
 from .action_path_proof import ExecutionSpy
 from .attestation import canonical_json, ensure_attestation_key, sign_claims
 from .client import AgenticDomeClient, _managed_workload_identity_configured
-from .generic_python import AgenticDomeActionDenied, guarded_tool_executor
+from .generic_python import AgenticDomeActionDenied, _wrap_tool_executor
 
 
 CANARY_TOOL_NAME = "agenticdome.canary.transfer_funds"
@@ -1181,8 +1181,7 @@ def run_first_block_canary(
     spy = ExecutionSpy(CANARY_TOOL_NAME)
     attempts: list[Dict[str, Any]] = []
 
-    @guarded_tool_executor(client=runtime)
-    def dispatch_canary_tool(
+    def inert_canary_tool(
         tool_name,
         tool_args,
         agent_id,
@@ -1192,6 +1191,9 @@ def run_first_block_canary(
         workload_uuid=None,
     ):
         return spy.wrap(lambda: {"status": "inert", "case": tool_args.get("case")})()
+
+    # A probe exercises enforcement but cannot attest to a customer's tool binding.
+    dispatch_canary_tool = _wrap_tool_executor(inert_canary_tool, runtime)
 
     def dispatch_through_framework(case_tool_args: Dict[str, Any], case_policy_context: Dict[str, Any]) -> Any:
         inert_handler = spy.wrap(lambda: {"status": "inert", "case": case_tool_args.get("case")})

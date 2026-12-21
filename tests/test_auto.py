@@ -4379,6 +4379,25 @@ def test_agenticdome_run_startup_canary_uses_runtime_built_in_rule(tmp_path):
         worker.get("canary_proof", {}).get("status") == "passed"
         for worker in workers
     )
+    assert not any(row["framework"] == "custom-python" for worker in workers for row in worker["hooked"])
+
+
+def test_failed_startup_probe_cannot_supply_a_workload_tool_hook(tmp_path):
+    app = tmp_path / "no_tool.py"
+    app.write_text("""import json
+from agenticdome_sdk import protect, tool
+
+try:
+    tool(lambda: None)
+except TypeError:
+    pass
+print(json.dumps(protect()))
+""")
+    completed = _launch(app, tmp_path, AGENTICDOME_API_BASE="http://127.0.0.1:1",
+                        AGENTICDOME_API_KEY="fixture-only-key", AGENTICDOME_TENANT_ID="211")
+    assert completed.returncode == 0, completed.stderr
+    report = json.loads(completed.stdout)
+    assert not any(row["framework"] == "custom-python" for row in report["hooked"])
 
 
 def test_agenticdome_run_openai_agents_startup_canary_uses_patched_tool_action_path(tmp_path):

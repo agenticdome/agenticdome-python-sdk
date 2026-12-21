@@ -104,12 +104,19 @@ def guarded_tool_executor(handler: Optional[Callable[..., Any]] = None, *, clien
     """
     if handler is None:
         return lambda function: guarded_tool_executor(function, client=client)
+    secured = _wrap_tool_executor(handler, client)
+    # Only a valid application binding counts as workload coverage.
     try:
         from .auto import _record_custom_python_tool
 
         _record_custom_python_tool()
     except Exception:
         pass
+    return secured
+
+
+def _wrap_tool_executor(handler: Callable[..., Any], client: Optional[AgenticDomeClient]) -> Callable[..., Any]:
+    """Enforce the same runtime decision for application and internal probe handlers."""
     signature = inspect.signature(handler)
     required = {"tool_name", "tool_args", "agent_id", "session_id"}
     if not required.issubset(signature.parameters):

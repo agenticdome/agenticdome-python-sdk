@@ -858,6 +858,12 @@ class _HookFinder:
                     "package": None,
                 }
         if "tool_call" in self.surfaces:
+            # Some applications bind their executor on every request. Report
+            # once per worker, including when the process has just forked.
+            entry = self.entries[module, "tool_call"]
+            if (entry.get("reason") == "explicit_decorator" and entry.get("state") == "hooked"
+                    and self.reported_pid == os.getpid()):
+                return
             self.entries[module, "tool_call"] = {
                 **self.entries[module, "tool_call"],
                 "state": "hooked",
