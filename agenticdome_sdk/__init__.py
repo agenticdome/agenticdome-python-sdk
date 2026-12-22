@@ -2,6 +2,9 @@
 
 from importlib import import_module
 
+# Startup reports are size-bounded and repeated custom tool bindings are coalesced.
+BOUNDED_STARTUP_REPORTS = True
+
 _EXPORTS = {
     "OwnershipGuard": ".ownership",
     "OwnershipDenied": ".ownership",
