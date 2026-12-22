@@ -39,7 +39,7 @@ CATALOG_VERIFIED_AT = str(_CATALOG_SNAPSHOT["verified_at"])
 
 
 _OPENCLAW_RUNTIME_MIN_VERSION = "2026.7.1-2"
-_OPENCLAW_RUNTIME_MAX_VERSION = "2026.10.10"
+_OPENCLAW_RUNTIME_MAX_VERSION = "2026.12.10"
 _OPENCLAW_RUNTIME_VERSION = _OPENCLAW_RUNTIME_MAX_VERSION
 _OPENCLAW_NODE_RANGE = ">=24.16.0 <25 || >=26.1.0"
 
@@ -104,7 +104,7 @@ FRAMEWORK_HOOK_CATALOG: Dict[str, Dict[str, Any]] = {
         "agenticdome_sdk.integrations.crewai",
         "AgenticDomeCrewAIFirewall",
         ["attach", "secure_tool"],
-        packages={"crewai": {"min":"1.15.5","max":"1.15.52"}},
+        packages={"crewai": {"min":"1.15.5","max":"1.15.54"}},
         native_modules=[
             {
                 "module": "crewai.hooks",
@@ -134,7 +134,7 @@ FRAMEWORK_HOOK_CATALOG: Dict[str, Dict[str, Any]] = {
         "agenticdome_sdk.integrations.pydanticai",
         "CyberSecFirewall",
         ["install_native_hooks", "secure_tool"],
-        packages={"pydantic-ai": {"min":"2.16.0","max":"2.81.0"}},
+        packages={"pydantic-ai": {"min":"2.16.0","max":"2.83.0"}},
         native_modules=[{"module": "pydantic_ai", "attrs": ["Agent", "RunContext"]}],
         adapter_attrs=[
             {
@@ -151,8 +151,8 @@ FRAMEWORK_HOOK_CATALOG: Dict[str, Dict[str, Any]] = {
         "AgenticDomeLangGraphFirewall",
         ["input_node", "transition_node", "output_node", "as_langchain_middleware"],
         packages={
-            "langgraph": {"min":"1.2.9","max":"1.3.3"},
-            "langchain-core": {"min":"1.5.0","max":"1.9.4"},
+            "langgraph": {"min":"1.2.9","max":"1.3.5"},
+            "langchain-core": {"min":"1.5.0","max":"1.9.6"},
         },
         native_modules=[
             {"module": "langgraph.graph", "attrs": ["StateGraph"]},
@@ -194,7 +194,7 @@ FRAMEWORK_HOOK_CATALOG: Dict[str, Dict[str, Any]] = {
         "AgenticDomeMicrosoftAIFoundryFirewall",
         ["install_on_client", "wrap_tool_executor", "run_secure"],
         packages={
-            "azure-ai-projects": {"min":"2.3.0","max":"2.12.0"},
+            "azure-ai-projects": {"min":"2.3.0","max":"2.12.1"},
             "azure-identity": {"min":"1.25.3","max":"1.27.1"},
         },
         native_modules=[
@@ -209,7 +209,7 @@ FRAMEWORK_HOOK_CATALOG: Dict[str, Dict[str, Any]] = {
         "agenticdome_sdk.integrations.openai_agents",
         "AgenticDomeOpenAIAgentsFirewall",
         ["run_agent_securely", "wrap_tool_handler", "create_input_guardrail"],
-        packages={"openai-agents": {"min":"0.18.3","max":"0.27.0"}},
+        packages={"openai-agents": {"min":"0.18.3","max":"0.29.0"}},
         native_modules=[{"module": "agents", "attrs": ["Agent", "Runner", "function_tool"]}],
         native_smoke={"module": "agenticdome_sdk.integrations.openai_agents", "call": "create_input_guardrail"},
         docs="docs/frameworks/openai-agents.md",
@@ -219,7 +219,7 @@ FRAMEWORK_HOOK_CATALOG: Dict[str, Dict[str, Any]] = {
         "agenticdome_sdk.integrations.claude",
         "AgenticDomeClaudeFirewall",
         ["install_on_options", "secure_query", "run_client_securely", "secure_sdk_tool"],
-        packages={"claude-agent-sdk": {"min":"0.2.126","max":"0.2.193"}},
+        packages={"claude-agent-sdk": {"min":"0.2.126","max":"0.2.201"}},
         native_modules=[
             {
                 "module": "claude_agent_sdk",
@@ -234,7 +234,7 @@ FRAMEWORK_HOOK_CATALOG: Dict[str, Dict[str, Any]] = {
         "agenticdome_sdk.integrations.smolagents",
         "AgenticDomeSmolagentsFirewall",
         ["attach_firewall", "run_agent_securely", "wrap_tool"],
-        packages={"smolagents": {"exact": "1.26.0"}},
+        packages={"smolagents": {"min":"1.26.0","max":"1.26.1"}},
         native_modules=[{"module": "smolagents", "attrs": ["CodeAgent", "ToolCallingAgent"]}],
         native_smoke={"module": "agenticdome_sdk.integrations.smolagents", "call": "attach_firewall"},
         docs="docs/frameworks/smolagents.md",
@@ -244,7 +244,7 @@ FRAMEWORK_HOOK_CATALOG: Dict[str, Dict[str, Any]] = {
         "agenticdome_sdk.integrations.agno",
         "AgenticDomeAgnoFirewall",
         ["attach_firewall", "secure_tool", "create_hook_bundle"],
-        packages={"agno": {"min":"2.8.0","max":"3.3.3"}},
+        packages={"agno": {"min":"2.8.0","max":"3.3.5"}},
         native_modules=[{"module": "agno.agent", "attrs": ["Agent"]}],
         native_smoke={"module": "agenticdome_sdk.integrations.agno", "call": "attach_firewall"},
         docs="docs/frameworks/agno.md",
@@ -254,7 +254,7 @@ FRAMEWORK_HOOK_CATALOG: Dict[str, Dict[str, Any]] = {
         "agenticdome_sdk.integrations.google_adk",
         "AgenticDomeGoogleADKFirewall",
         ["build_callback_kwargs", "install_on_agent", "wrap_tool_handler"],
-        packages={"google-adk": {"min":"2.5.0","max":"2.16.1"}},
+        packages={"google-adk": {"min":"2.5.0","max":"2.17.1"}},
         native_modules=[
             {"module": "google.adk.agents", "attrs": ["Agent"]},
             {"module": "google.adk.tools", "attrs": ["FunctionTool"]},
@@ -280,7 +280,7 @@ FRAMEWORK_HOOK_CATALOG: Dict[str, Dict[str, Any]] = {
         "agenticdome_sdk.integrations.aws_bedrock",
         "AgenticDomeAWSBedrockFirewall",
         ["converse_securely", "wrap_tool_handler", "wrap_action_group_lambda"],
-        packages={"boto3": {"min":"1.43.25","max":"1.44.23"}},
+        packages={"boto3": {"min":"1.43.25","max":"1.45.6"}},
         native_modules=[{"module": "boto3", "attrs": ["client"]}],
         native_smoke={"module": "agenticdome_sdk.integrations.aws_bedrock", "call": "wrap_tool_handler"},
         docs="docs/frameworks/aws-bedrock.md",
@@ -298,7 +298,7 @@ FRAMEWORK_HOOK_CATALOG: Dict[str, Dict[str, Any]] = {
             "review_forwarded_response",
             "forward_with_firewall",
         ],
-        packages={"mcp": {"min":"1.26.0","max":"2.3.0"}},
+        packages={"mcp": {"min":"1.26.0","max":"2.4.0"}},
         native_modules=[
             {"module": "mcp.server.fastmcp", "attrs": ["FastMCP"]},
             {"module": "mcp.client.session", "attrs": ["ClientSession"]},
@@ -463,19 +463,19 @@ _HARNESS_VERIFICATION: Dict[str, Dict[str, Any]] = {
 }
 
 _PACKAGE_CERTIFICATION_DATES: Dict[str, Dict[str, str]] = {
-    "crewai": {"crewai":"2026-12-13"},
-    "pydanticai": {"pydantic-ai": "2026-12-13"},
-    "langgraph": {"langgraph": "2026-12-13", "langchain-core": "2026-12-13"},
+    "crewai": {"crewai":"2026-12-22"},
+    "pydanticai": {"pydantic-ai": "2026-12-22"},
+    "langgraph": {"langgraph": "2026-12-22", "langchain-core": "2026-12-22"},
     "autogen": {"autogen-agentchat": "2026-07-26"},
-    "foundry": {"azure-ai-projects": "2026-12-13", "azure-identity": "2026-12-04"},
-    "openai-agents": {"openai-agents": "2026-12-13"},
-    "claude": {"claude-agent-sdk": "2026-12-13"},
-    "smolagents": {"smolagents": "2026-07-23"},
-    "agno": {"agno": "2026-12-13"},
-    "google-adk": {"google-adk": "2026-12-13"},
+    "foundry": {"azure-ai-projects": "2026-12-22", "azure-identity": "2026-12-04"},
+    "openai-agents": {"openai-agents": "2026-12-22"},
+    "claude": {"claude-agent-sdk": "2026-12-22"},
+    "smolagents": {"smolagents": "2026-12-22"},
+    "agno": {"agno": "2026-12-22"},
+    "google-adk": {"google-adk": "2026-12-22"},
     "llamaindex": {"llama-index": "2026-12-04"},
-    "bedrock": {"boto3": "2026-12-13"},
-    "mcp": {"mcp": "2026-12-04"},
+    "bedrock": {"boto3": "2026-12-22"},
+    "mcp": {"mcp": "2026-12-22"},
 }
 
 _PACKAGE_CERTIFICATION_NOTES: Dict[str, Dict[str, str]] = {

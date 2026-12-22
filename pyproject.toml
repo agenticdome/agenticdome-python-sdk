@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agenticdome-python-sdk"
-version = "1.2.54"
+version = "1.2.55"
 description = "Official Python SDK for AgenticDome security guardrails, DLP, tool authorization, and multi-agent delegation enforcement."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -50,7 +50,7 @@ dependencies = [
 
 [project.optional-dependencies]
 crewai = [
-    "crewai>=1.15.5,<=1.15.52"
+    "crewai>=1.15.5,<=1.15.54"
 ]
 redis = [
     "redis>=4.5.0"
@@ -59,16 +59,16 @@ pop = [
     "cryptography>=42.0.0"
 ]
 pydanticai = [
-    "pydantic-ai>=2.16.0,<=2.81.0",
+    "pydantic-ai>=2.16.0,<=2.83.0",
     "anyio>=4.0.0"
 ]
 pydantic = [
-    "pydantic-ai>=2.16.0,<=2.81.0",
+    "pydantic-ai>=2.16.0,<=2.83.0",
     "anyio>=4.0.0"
 ]
 langgraph = [
-    "langgraph>=1.2.9,<=1.3.3",
-    "langchain-core>=1.5.0,<=1.9.4",
+    "langgraph>=1.2.9,<=1.3.5",
+    "langchain-core>=1.5.0,<=1.9.6",
     "langchain-openai==1.3.5",
     "anyio>=4.0.0"
 ]
@@ -80,25 +80,25 @@ microsoft-autogen = [
     "autogen-agentchat==0.7.5"
 ]
 foundry = [
-    "azure-ai-projects>=2.3.0,<=2.12.0",
+    "azure-ai-projects>=2.3.0,<=2.12.1",
     "azure-identity>=1.25.3,<=1.27.1"
 ]
 agno = [
-    "agno>=2.8.0,<=3.3.3"
+    "agno>=2.8.0,<=3.3.5"
 ]
 openai-agents = [
-    "openai-agents>=0.18.3,<=0.27.0"
+    "openai-agents>=0.18.3,<=0.29.0"
 ]
 mcp = [
-    "mcp>=1.26.0,<=2.3.0",
+    "mcp>=1.26.0,<=2.4.0",
     "jsonschema>=4.23,<5",
     "regex>=2024.11.6"
 ]
 bedrock = [
-    "boto3>=1.43.25,<=1.44.23"
+    "boto3>=1.43.25,<=1.45.6"
 ]
 aws-bedrock = [
-    "boto3>=1.43.25,<=1.44.23"
+    "boto3>=1.43.25,<=1.45.6"
 ]
 llamaindex = [
     "llama-index>=0.14.23,<=0.14.26"
@@ -107,42 +107,42 @@ llama-index = [
     "llama-index>=0.14.23,<=0.14.26"
 ]
 google-adk = [
-    "google-adk>=2.5.0,<=2.16.1"
+    "google-adk>=2.5.0,<=2.17.1"
 ]
 adk = [
-    "google-adk>=2.5.0,<=2.16.1"
+    "google-adk>=2.5.0,<=2.17.1"
 ]
 claude = [
-    "claude-agent-sdk>=0.2.126,<=0.2.193"
+    "claude-agent-sdk>=0.2.126,<=0.2.201"
 ]
 claude-agent-sdk = [
-    "claude-agent-sdk>=0.2.126,<=0.2.193"
+    "claude-agent-sdk>=0.2.126,<=0.2.201"
 ]
 smolagents = [
-    "smolagents==1.26.0"
+    "smolagents>=1.26.0,<=1.26.1"
 ]
 all = [
-    "crewai>=1.15.5,<=1.15.52",
+    "crewai>=1.15.5,<=1.15.54",
     "redis>=4.5.0",
     "cryptography>=42.0.0",
-    "pydantic-ai>=2.16.0,<=2.81.0",
+    "pydantic-ai>=2.16.0,<=2.83.0",
     "anyio>=4.0.0",
-    "langgraph>=1.2.9,<=1.3.3",
-    "langchain-core>=1.5.0,<=1.9.4",
+    "langgraph>=1.2.9,<=1.3.5",
+    "langchain-core>=1.5.0,<=1.9.6",
     "langchain-openai==1.3.5",
     "autogen-agentchat==0.7.5",
-    "agno>=2.8.0,<=3.3.3",
-    "azure-ai-projects>=2.3.0,<=2.12.0",
+    "agno>=2.8.0,<=3.3.5",
+    "azure-ai-projects>=2.3.0,<=2.12.1",
     "azure-identity>=1.25.3,<=1.27.1",
-    "openai-agents>=0.18.3,<=0.27.0",
-    "mcp>=1.26.0,<=2.3.0",
-    "boto3>=1.43.25,<=1.44.23",
+    "openai-agents>=0.18.3,<=0.29.0",
+    "mcp>=1.26.0,<=2.4.0",
+    "boto3>=1.43.25,<=1.45.6",
     "jsonschema>=4.23,<5",
     "regex>=2024.11.6",
     "llama-index>=0.14.23,<=0.14.26",
-    "google-adk>=2.5.0,<=2.16.1",
-    "claude-agent-sdk>=0.2.126,<=0.2.193",
-    "smolagents==1.26.0"
+    "google-adk>=2.5.0,<=2.17.1",
+    "claude-agent-sdk>=0.2.126,<=0.2.201",
+    "smolagents>=1.26.0,<=1.26.1"
 ]
 login = ["keyring>=25,<26"]
 dev = [

@@ -13,6 +13,12 @@ import zipfile
 from pathlib import Path
 
 
+def sdk_file(name):
+    return (name.startswith('agenticdome_sdk/') and not name.endswith('/')) or (
+        '/' not in name and name.endswith('.py')
+    )
+
+
 def verify_wheel_source(wheel, root):
     """A matching version label is insufficient when package files drift."""
     package_root = root / 'agenticdome_sdk'
@@ -24,8 +30,15 @@ def verify_wheel_source(wheel, root):
     source = {path.relative_to(root).as_posix() for path in source_paths
               if path.is_file() and '__pycache__' not in path.relative_to(package_root).parts}
 
+    # The short public import lives alongside the package. It must be in
+    # both the standalone release tree and the wheel, with identical bytes.
+    for module in config.get('tool', {}).get('setuptools', {}).get('py-modules', []):
+        if not module.isidentifier() or not (root / f'{module}.py').is_file():
+            raise ValueError(f'Missing declared SDK module {module}.py; restore the release source and rebuild the wheel')
+        source.add(f'{module}.py')
+
     with zipfile.ZipFile(wheel) as archive:
-        packaged = {name for name in archive.namelist() if name.startswith('agenticdome_sdk/') and not name.endswith('/')}
+        packaged = {name for name in archive.namelist() if sdk_file(name)}
         if packaged != source:
             raise ValueError('Wheel package file list differs from the release source; rebuild the wheel. '
                              f'Missing from wheel: {sorted(source - packaged)}. '
@@ -59,14 +72,14 @@ def main():
     verified_files = 0
     with zipfile.ZipFile(wheel) as archive:
         for name in archive.namelist():
-            if name.startswith('agenticdome_sdk/') and not name.endswith('/'):
-                if archive.read(name) != (installed_root / name).read_bytes():
+            if sdk_file(name):
+                if not (installed_root / name).is_file() or archive.read(name) != (installed_root / name).read_bytes():
                     parser.error('Installed SDK files do not match this exact wheel')
                 verified_files += 1
     output.mkdir(parents=True, exist_ok=True)
     evidence_source = output / 'test-source'
     if evidence_source.exists(): parser.error('Use a fresh certification output directory')
-    shutil.copytree(root, evidence_source, ignore=shutil.ignore_patterns('agenticdome_sdk', '.venv', '.git', '.harness_runtime',
+    shutil.copytree(root, evidence_source, ignore=shutil.ignore_patterns('agenticdome_sdk', 'agenticdome.py', '.venv', '.git', '.harness_runtime',
         '.pytest_cache', '.ruff_cache', '__pycache__', 'build', 'dist', '*.egg-info'))
     dependency_check = subprocess.run([sys.executable, '-m', 'pip', 'check'], capture_output=True, text=True)
     result = subprocess.run([sys.executable, '-m', 'pytest', '-q', '--tb=short', '-p', 'no:cacheprovider', 'tests',

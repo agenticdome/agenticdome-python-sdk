@@ -1,28 +1,28 @@
 {
     "schema": "agenticdome.catalog-snapshot.v1",
     "catalog_schema": "agenticdome.hook-catalog.v1",
-    "verified_at": "2026-12-13",
-    "python_sdk_version": "1.2.54",
+    "verified_at": "2026-12-22",
+    "python_sdk_version": "1.2.55",
     "published_packages": {
         "agenticdome-python-sdk": {
             "registry": "pypi",
-            "version": "1.2.54",
-            "url": "https://pypi.org/project/agenticdome-python-sdk/1.2.54/"
+            "version": "1.2.55",
+            "url": "https://pypi.org/project/agenticdome-python-sdk/1.2.55/"
         },
         "agenticdome-sdk": {
             "registry": "npm",
-            "version": "0.6.17",
-            "url": "https://www.npmjs.com/package/agenticdome-sdk/v/0.6.17"
+            "version": "0.6.18",
+            "url": "https://www.npmjs.com/package/agenticdome-sdk/v/0.6.18"
         },
         "agenticdome-openclaw-security": {
             "registry": "npm",
-            "version": "1.0.15",
-            "url": "https://www.npmjs.com/package/agenticdome-openclaw-security/v/1.0.15"
+            "version": "1.0.16",
+            "url": "https://www.npmjs.com/package/agenticdome-openclaw-security/v/1.0.16"
         },
         "openclaw": {
             "registry": "npm",
-            "version": "2026.10.10",
-            "url": "https://www.npmjs.com/package/openclaw/v/2026.10.10"
+            "version": "2026.12.10",
+            "url": "https://www.npmjs.com/package/openclaw/v/2026.12.10"
         }
     }
 }

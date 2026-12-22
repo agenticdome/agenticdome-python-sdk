@@ -93,14 +93,16 @@ def test_registry_success_uses_the_exact_official_package_metadata(monkeypatch):
     assert set(calls) == {url for _, url in release_catalog.REGISTRIES.values()}
 
 
-@pytest.mark.parametrize("change", ["changed", "missing", "added", "changed_template", "unexpected_data"])
+@pytest.mark.parametrize("change", ["changed", "missing", "added", "changed_template", "unexpected_data", "missing_alias", "changed_alias", "wheel_without_alias"])
 def test_matching_version_cannot_hide_wheel_source_drift(tmp_path, change):
     certification_spec = importlib.util.spec_from_file_location("certify_installed_wheel", SCRIPT.with_name("certify_installed_wheel.py"))
     certification = importlib.util.module_from_spec(certification_spec)
     certification_spec.loader.exec_module(certification)
     (tmp_path / "pyproject.toml").write_text(
-        '[tool.setuptools.package-data]\nagenticdome_sdk = ["ci_templates/*.yml"]\n', encoding="utf-8"
+        '[tool.setuptools]\npy-modules = ["agenticdome"]\n[tool.setuptools.package-data]\nagenticdome_sdk = ["ci_templates/*.yml"]\n', encoding="utf-8"
     )
+    alias = tmp_path / "agenticdome.py"
+    alias.write_text("from agenticdome_sdk import *\n")
     package = tmp_path / "agenticdome_sdk"
     templates = package / "ci_templates"
     templates.mkdir(parents=True)
@@ -110,10 +112,20 @@ def test_matching_version_cannot_hide_wheel_source_drift(tmp_path, change):
     (package / "client.py").write_text("original = True\n")
     wheel = tmp_path / "sdk.whl"
     with zipfile.ZipFile(wheel, "w") as archive:
+        if change != "wheel_without_alias":
+            archive.write(alias, "agenticdome.py")
         archive.writestr("agenticdome_sdk/client.py", "original = True\n")
         archive.write(template, "agenticdome_sdk/ci_templates/integration.yml")
+    if change == "wheel_without_alias":
+        with pytest.raises(ValueError, match="rebuild the wheel"):
+            certification.verify_wheel_source(wheel, tmp_path)
+        return
     certification.verify_wheel_source(wheel, tmp_path)
-    if change == "changed":
+    if change == "missing_alias":
+        alias.unlink()
+    elif change == "changed_alias":
+        alias.write_text("different = True\n")
+    elif change == "changed":
         (package / "client.py").write_text("original = False\n")
     elif change == "missing":
         (package / "client.py").unlink()

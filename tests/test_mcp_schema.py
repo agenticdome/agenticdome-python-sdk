@@ -1,5 +1,7 @@
 import copy
 import time
+from itertools import count
+from types import SimpleNamespace
 
 import pytest
 
@@ -26,9 +28,26 @@ def test_schema_scope_leases_and_approved_pins():
 
 def test_warm_validation_never_recompiles_or_fetches(monkeypatch):
     from agenticdome_sdk import mcp_schema
-    cache=McpSchemaCache();cache.install("scope",[TOOL])
-    monkeypatch.setattr(mcp_schema,"_compile",lambda schema:pytest.fail("Warm validation recompiled the schema"))
-    for _ in range(100):cache.validate("scope","refund",{"customer":"42","amount":5})
+    cache = McpSchemaCache()
+    cache.install("scope", [TOOL])
+    # Measure cache reuse independently of scheduler pauses on shared CI runners.
+    # Only the schema module sees this clock. Lease expiry still uses real time.
+    clock = count(step=0.000001)
+    monkeypatch.setattr(mcp_schema, "time", SimpleNamespace(monotonic=time.monotonic, perf_counter=clock.__next__))
+    monkeypatch.setattr(mcp_schema, "_compile", lambda schema: pytest.fail("Warm validation recompiled the schema"))
+    for _ in range(100):
+        cache.validate("scope", "refund", {"customer": "42", "amount": 5})
+
+
+def test_warm_validation_rejects_work_over_the_25ms_deadline(monkeypatch):
+    from agenticdome_sdk import mcp_schema
+
+    cache = McpSchemaCache()
+    cache.install("scope", [TOOL])
+    clock = count(step=0.026)
+    monkeypatch.setattr(mcp_schema, "time", SimpleNamespace(monotonic=time.monotonic, perf_counter=clock.__next__))
+    with pytest.raises(McpSchemaError, match="validation budget exceeded"):
+        cache.validate("scope", "refund", {"customer": "42", "amount": 5})
 
 
 @pytest.mark.parametrize("schema",[{"type":"object","$ref":"https://untrusted.invalid/schema"},
