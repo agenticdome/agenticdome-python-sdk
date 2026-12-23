@@ -18,6 +18,11 @@ def launch_python(root: Path, command: Sequence[str]) -> int:
 
     env = os.environ.copy()
     env.update(launch_environment(root))
+    # exec preserves the launcher PID. A Gunicorn child has a different PID.
+    if Path(args[0]).name == "gunicorn" or (
+        Path(args[0]).name.startswith("python") and args[1:3] == ["-m", "gunicorn"]
+    ):
+        env["AGENTICDOME_GUNICORN_MASTER_PID"] = str(os.getpid())
     startup = str(Path(__file__).resolve().with_name("_startup"))
     pythonpath = env.get("PYTHONPATH")
     env["PYTHONPATH"] = os.pathsep.join([startup, pythonpath] if pythonpath else [startup])

@@ -38,15 +38,29 @@ runtime before activation.
 
 ## Recommended SDK path
 
-For a registered workload, the checklist starts with the no-source-edit path:
+Run these commands as the service account in the application folder and its virtual environment. Test the SDK version before changing a deployed service.
 
 ```bash
-pip install agenticdome-python-sdk
-agenticdome login
+python -m pip install agenticdome-python-sdk
+python -m pip check
+agenticdome connect --help
+```
+
+Check that the help lists both `--fixed-startup` and `--plan`. For guided onboarding, use a version that includes both options. Use your portal URL and choose the correct environment. Keep the same private project folder and key when reassessing.
+
+```bash
+agenticdome connect --portal https://www.agenticdome.io --environment staging
+```
+
+A tenant manager approves the code in the browser. Check the metadata and confirm in the terminal. Configure the assigned runtime and credentials before starting the service. If the recommendation is to use the launcher, replace `python app.py` with the real command.
+
+```bash
 agenticdome run -- python app.py
 ```
 
-Replace `python app.py` with the command that starts the workload. Then run
+Keep one startup method. If the application already calls `agenticdome.protect()` before importing agent frameworks, start it normally. For Gunicorn, call `agenticdome_sdk.auto.report_worker_startup()` in the existing `post_worker_init(worker)` callback when supported by your SDK. Compare reporting execution workers with your service configuration. Newer launchers identify the Gunicorn parent separately.
+
+Then run
 `agenticdome status` and review the hook report. A hook report confirms attachment only.
 A real tool decision, canary proof or retained runtime verdict is
 required before the portal labels a decision path proven.
@@ -54,8 +68,13 @@ Zero-code setup covers supported automatic hooks and routed Gateway traffic; pla
 The running process needs `AGENTICDOME_API_BASE`, `AGENTICDOME_TENANT_ID` and
 `AGENTICDOME_API_KEY` (from your secret manager), or, on Kubernetes, Lambda,
 Cloud Run or Azure, an approved workload federation rule instead of the key.
-Run `agenticdome connect --workload-name "<workload-name>"` once in the workload
-folder so signed startup reports reach the portal.
+Use the portal URL displayed in Connect. On a regional deployment include
+`--portal` with that URL. For a headless server add `--no-browser`.
+Review the assessment in the terminal and follow its scoped link to Assess.
+Keep custom guards and use AI Instruction only for identified gaps. If you
+want a private integration plan and review patch, add `--plan`.
+
+To name the workload, use `agenticdome connect --workload-name "<workload-name>"` with the same portal and environment options. Replace the placeholder with the application name. Use **Reassess workload** to refresh evidence after changes. A new launch needs fresh verification.
 `agenticdome login --scope workload:login --workload <workload-uuid>` records a
 browser-approved developer session for the same workload. It is connection
 evidence only: it does not give the running process a credential and does not
@@ -67,14 +86,14 @@ Use the Gateway when MCP, API, GraphQL or A2A calls can be routed through an
 assigned sidecar without adding SDK hooks inside the application process:
 
 ```bash
-agenticdome login
+agenticdome login --scope gateway:deploy
 agenticdome gateway up
 ```
 
 The console checklist then waits for a signed sidecar heartbeat, caller identity
 evidence, a reviewed route, one forwarded request and a retained Gateway
 decision. The Gateway self-test proves the sidecar decision path, not every customer route.
-Each customer route still needs its own traffic and enforcement
+Per-route enforcement still needs replay, canary and manager approval. Each customer route needs its own traffic and enforcement
 evidence before the portal can call that route proven or enforcing. Callers that
 cannot send approved workload identity use a Runtime API key. Either credential
 is identity evidence only, not proof that a route or SDK hook is protected.

@@ -95,6 +95,7 @@ def save(report: dict) -> None:
 
 def status(root: Path) -> dict:
     workers = []
+    supervisors = []
     state = "empty"
     try:
         cache = _cache_directory(workload_key(root))
@@ -122,7 +123,8 @@ def status(root: Path) -> dict:
                     continue
                 keys = ("schema", "pid", "thread_id", "observed_at", "launch_id", "started_at", "hooked", "skipped", "not_found",
                         "not_available", "disabled", "observe_queue", "canary_proof")
-                workers.append({key: row[key] for key in keys if key in row})
+                target = supervisors if row.get("process_role") == "supervisor" else workers
+                target.append({key: row[key] for key in keys if key in row})
             except (OSError, ValueError):
                 continue
     except FileNotFoundError:
@@ -132,6 +134,7 @@ def status(root: Path) -> dict:
     return {
         "schema": "agenticdome.python-hook-status.v1", "state": "seen" if workers else state,
         "workers": workers, "new_since_last_start": _new_hooks(workers),
+        **({"supervisors": supervisors} if supervisors else {}),
     }
 
 

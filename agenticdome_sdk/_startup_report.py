@@ -49,6 +49,20 @@ def _connection():
     )
 
 
+def bind_connected_workload():
+    """Use the same private registration for Python decisions and signed reports."""
+    if os.getenv("AGENTICDOME_WORKLOAD_UUID") or not os.getenv("AGENTICDOME_TENANT_ID"):
+        return
+    if not enabled():
+        return
+    try:
+        connection = _connection()
+    except (OSError, KeyError, ValueError, TypeError, AttributeError):
+        return
+    if connection and connection[1] == os.environ.get("AGENTICDOME_TENANT_ID"):
+        os.environ.setdefault("AGENTICDOME_WORKLOAD_UUID", connection[2])
+
+
 def enabled() -> bool:
     if os.getenv("AGENTICDOME_MODE", "live").strip().lower() != "live":
         return False
@@ -142,6 +156,13 @@ class StartupReporter:
         atexit.register(self._finish)
 
     def submit(self, report: dict) -> None:
+        if report.get("process_role") == "supervisor":
+            # Never fork Gunicorn workers while a background reporter is importing
+            # dependencies or holding HTTP/crypto library locks in the parent.
+            if self._observed_at_ms == 0:
+                self._latest = report
+                self._send_pending()
+            return
         with self._lock:
             self._latest = report
             if self._thread is None:
@@ -192,6 +213,8 @@ class StartupReporter:
         version = _sdk_version()
         if re.fullmatch(r"[0-9][0-9A-Za-z.+_-]{0,63}", version):
             claims["sdk_version"] = version
+        if report.get("process_role") == "supervisor":
+            claims["process_role"] = "supervisor"
         if "observe_queue" in report:
             claims["observe_queue"] = report["observe_queue"]
         canary_proof = _canary_proof_summary(report)

@@ -985,6 +985,8 @@ class _HookFinder:
             "not_available": [],
             "observe_queue": self._observe_queue.counters() if self._observe_pid == os.getpid() else {"sent": 0, "dropped": 0, "failed": 0},
         }
+        if os.getenv("AGENTICDOME_GUNICORN_MASTER_PID") == str(os.getpid()):
+            report["process_role"] = "supervisor"
         if self._canary_proof is not None:
             report["canary_proof"] = dict(self._canary_proof)
         for entry in self.entries.values():
@@ -1049,6 +1051,7 @@ def protect() -> dict:
     global _finder
     with _lock:
         if _finder is None:
+            _startup_report.bind_connected_workload()
             _finder = _HookFinder()
             sys.meta_path.insert(0, _finder)
             if hasattr(os, "register_at_fork"):
@@ -1073,6 +1076,8 @@ def protect() -> dict:
 
 
 def _run_startup_canary(report):
+    if report.get("process_role") == "supervisor":
+        return None
     try:
         from .canary import maybe_run_startup_canary
 
@@ -1117,9 +1122,25 @@ def _publish_worker_report():
             _finder.publish()
 
 
+def report_worker_startup():
+    """Report a forked worker after application import, without installing another hook."""
+    with _lock:
+        if _finder is None:
+            return
+        _publish_worker_report()
+        report = _finder.report()
+    result = _run_startup_canary(report)
+    if result is not None:
+        with _lock:
+            _finder.record_canary(result)
+
+
 def _after_fork():
     global _lock
     _lock = RLock()
+    if _finder is not None:
+        # A parent's test is not proof for this child. No I/O in the fork callback.
+        _finder._canary_proof = None
 
 
 def _observe_queue():

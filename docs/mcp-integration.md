@@ -209,11 +209,18 @@ wrapper.
 
 ```bash
 agenticdome connect --workload-name "<workload-name>"   # once, in the workload folder
-agenticdome mcp verify
+agenticdome run -- python client.py                 # example for a supported Python client
 ```
 
-`agenticdome login --scope workload:login` records a browser-approved developer
-session only; it does not give the running process a credential. The exchanged workload
+Use the exact portal URL from Connect with `--portal` for a regional tenant.
+A desktop client needs a reviewed wrapper or Gateway route. For a custom
+forwarder review the integration, exercise the real path and use
+`agenticdome mcp verify` after preparing the inspection. Browser approval
+does not reroute traffic.
+
+If the application and MCP paths share a project ID, the portal links their evidence. A later complete assessment can mark an old MCP finding historical. Check clients outside that folder before deciding to skip MCP. Use **Reassess workload** if the client, server or forwarding code changes.
+
+For an optional developer session use `agenticdome login --scope workload:login --workload <workload-uuid>` with the SDK ID printed by Connect. Although this records browser approval, it does not give the running process a credential. The exchanged workload
 identity is credential evidence only; it does not prove that an MCP route is
 protected until retained traffic and decision evidence exist for that route.
 

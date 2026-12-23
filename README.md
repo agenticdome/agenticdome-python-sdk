@@ -93,11 +93,40 @@ hooks and the existing Gateway integration for supported network tools.
 
 ## Three-command SDK path
 
-For a workload already registered in the AgenticDome console, start with the
-path the onboarding checklist expects. `agenticdome connect` links the folder
-with a browser approval so signed startup reports reach the portal, and
-`agenticdome run --` leaves the application source unchanged. The running
-process reads its runtime credential from the environment.
+### Connect, assess, protect and verify
+
+Install the CLI in the service environment. In a single deployable project,
+run `agenticdome connect` for the main portal or use the exact
+`agenticdome connect --portal https://your-control-plane.example` command
+from your tenant. Confirm the browser code and check the tenant, runtime,
+workload name, environment and metadata preview before approving. On a
+headless host add `--no-browser` and use the printed URL on your computer.
+The default environment is development. Keep a separate folder and private
+`.agenticdome/` directory for each deployment. Exclude it from source control.
+
+Connect inspects local files without starting your service. It registers the
+workload and public signing key, sends bounded assessment metadata and prints
+startup guidance. Keep command arguments, secrets and source local. If a
+command is ambiguous, use the original service definition. For example, after
+installing the CLI and provisioning runtime access, the two commands for a
+Python service started with `python app.py` are:
+
+```bash
+agenticdome connect
+agenticdome run -- python app.py
+```
+
+Use `--fixed-startup` when the process command cannot change. In Python,
+call `agenticdome.protect()` before framework imports. Use one bootstrap.
+For custom execution paths, use the selected workload's AI Instruction to
+review missing checks and preserve existing ones. The optional
+`agenticdome connect --plan` requests private analysis and a review patch.
+Use this option for approved local assistant tasks. Ordinary registration
+does not save a browser token or create a patch.
+
+Browser approval is separate from workload identity. The following example
+includes installation and runtime configuration for key-based access. Supply
+the API key through a secret manager.
 
 ```bash
 pip install agenticdome-python-sdk

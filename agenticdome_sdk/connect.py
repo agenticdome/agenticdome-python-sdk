@@ -135,7 +135,7 @@ def approve_cli_device(portal: str, payload: Dict[str, Any], *, no_browser: bool
     verifier = secrets.token_urlsafe(64)
     challenge = hashlib.sha256(verifier.encode("ascii")).hexdigest()
     prefix = portal + ("/api/agentguard/login" if developer_login else "/api/agentguard/connect")
-    request_options = {"no_redirect": True, "timeout": 10} if developer_login else {}
+    request_options = {"no_redirect": True, "timeout": 10} if developer_login or validate_browser_url else {}
     device = _request(prefix + "/device", {"pkce_challenge": challenge, **payload}, **request_options)
     approval_url = str(device["verification_uri_complete"])
     if validate_browser_url is not None:
@@ -164,53 +164,109 @@ def approve_cli_device(portal: str, payload: Dict[str, Any], *, no_browser: bool
     return None
 
 
+def _check_connect_directory(root: Path) -> Path:
+    """Check access before consuming an approval, without creating project files."""
+    state = root / ".agenticdome"
+    error = (
+        f"Connect cannot access the workload folder or save its private state in {root}. "
+        "Run as the service account from the workload folder, or use "
+        "agenticdome --path /absolute/path/to/workload connect with the same options."
+    )
+    try:
+        if not os.access(root, os.R_OK | os.X_OK):
+            raise SystemExit(error)
+        if state.is_symlink() or (state.exists() and not state.is_dir()):
+            raise SystemExit("Connect needs a local project state directory and regular files.")
+        if not os.access(state if state.exists() else root, os.W_OK | os.X_OK):
+            raise SystemExit(error)
+        for name in ("workload.json", "config.json", "connect-session.json",
+                     "attestation-private.pem", "attestation-public.pem"):
+            path = state / name
+            if path.is_symlink() or (path.exists() and not path.is_file()):
+                raise SystemExit("Connect needs a local project state directory and regular files.")
+            if path.exists() and not os.access(path, os.W_OK if name == "attestation-public.pem" else os.R_OK):
+                raise SystemExit(error)
+    except OSError:
+        raise SystemExit(error) from None
+    return state
+
+
 def run_connect(root: Path, args: Any) -> Dict[str, Any]:
     # Import lazily to avoid a module cycle and keep the public client purely orchestration code.
     from .onboarding_cli import (
         _active_copilot_catalog_binding, _copilot_semantic_analysis,
-        _ensure_workload_id, _installed_sdk_version, _scope_gap_message, inspect_repository,
+        _ensure_workload_id, _installed_sdk_version, _scope_gap_message, _write_json, inspect_repository,
     )
 
-    portal = str(args.portal).rstrip("/")
-    if not portal.startswith("https://") and not getattr(args, "allow_insecure_http", False):
-        raise SystemExit("The portal URL must use HTTPS (use --allow-insecure-http only for local development).")
-    session = approve_cli_device(portal, {"scopes": SCOPES}, no_browser=args.no_browser)
+    from . import quickstart
+    from urllib.parse import urlsplit
+
+    portal = quickstart.origin(str(args.portal), getattr(args, "allow_insecure_http", False))
+    # Older programmatic callers without the new CLI options requested a full plan.
+    guided = not getattr(args, "plan", True) and not args.open_pr
+    def same_origin(url):
+        approval = urlsplit(url)
+        if (approval.scheme, approval.netloc) != (urlsplit(portal).scheme, urlsplit(portal).netloc):
+            raise SystemExit("Approval must use the selected portal.")
+    _check_connect_directory(root)
+    session = approve_cli_device(portal, {"scopes": ["workload:write"] if guided else SCOPES},
+                                 no_browser=args.no_browser, validate_browser_url=same_origin)
     if session is None:
         raise SystemExit("Device approval expired; run agenticdome connect again.")
-    if not session.get("runtime") or not session.get("copilot"):
-        raise SystemExit("Authentication succeeded, but no eligible runtime is assigned. The saved portal session can be resumed after an administrator enables an assignment policy.")
-
-    local_workload_id = _ensure_workload_id(root)
-    report = inspect_repository(root, remote_analysis=False)
+    if not session.get("runtime") or (not guided and not session.get("copilot")):
+        raise SystemExit("No eligible runtime or planning service is assigned. Check your tenant and runtime in Connect.")
+    state_dir = _check_connect_directory(root)
+    signals = quickstart.Signals()
+    report = inspect_repository(root, remote_analysis=False, signals=signals)
     if report.get("scope", {}).get("complete") is not True:
         raise SystemExit(_scope_gap_message(report))
     ir = report["copilot_ir"]
-    _approve_metadata(ir, bool(args.yes))
-    private_pem, public_pem = ensure_attestation_key(root / ".agenticdome")
-    del private_pem
+    name = args.workload_name or root.name
+    plan = quickstart.assess(report, signals, root, getattr(args, "fixed_startup", False))
+    version = _installed_sdk_version()
+    summary = {k: plan[k] for k in ("method", "reasons", "automatic", "explicit", "mcp", "roles")}
+    if re.fullmatch(r"[0-9][0-9A-Za-z.+_-]{0,63}", version):
+        summary["sdk_version"] = version
+    if guided:
+        print("Connect · confirm this workload and the metadata sent to your portal")
+        print(json.dumps({"tenant": session["tenant_id"], "name": name, "environment": args.environment,
+                          "runtime": session["runtime"]["api_base"], "frameworks": plan["frameworks"],
+                          "assessment": summary}, indent=2))
+        print("Local package check:", json.dumps(plan["packages"]), "Python SDK:", version)
+        print("Registers a workload ID and public key for signed startup and test summaries. No source, credentials or launch arguments uploaded.")
+        if not args.yes and input("Register on this tenant? [y/N] ").strip().lower() not in {"y", "yes"}:
+            raise SystemExit("No workload registered.")
+    else:
+        _approve_metadata(ir, bool(args.yes))
+    state_dir.mkdir(mode=0o700, exist_ok=True)
+    local_workload_id = _ensure_workload_id(root)
     workload_uuid = str(uuid.uuid5(uuid.NAMESPACE_URL, session["tenant_id"] + ":" + local_workload_id))
     previous_session_path = root / ".agenticdome" / "connect-session.json"
     if previous_session_path.is_file():
         try:
             previous_session = json.loads(previous_session_path.read_text(encoding="utf-8"))
-            if previous_session.get("tenant_id") == session["tenant_id"]:
-                workload_uuid = str(uuid.UUID(str(previous_session["workload_uuid"])))
+            if (previous_session.get("portal") != portal or previous_session.get("tenant_id") != session["tenant_id"]
+                    or previous_session.get("environment", args.environment) != args.environment):
+                raise SystemExit("This folder belongs to a different portal, tenant or environment. Use a separate deployment folder.")
+            workload_uuid = str(uuid.UUID(str(previous_session["workload_uuid"])))
         except (OSError, ValueError, KeyError, TypeError, AttributeError, json.JSONDecodeError):
             raise SystemExit("The previous Connect workload identity is unreadable. Restore its connect-session.json before retrying to avoid creating a duplicate workload.")
-    frameworks = [item["key"] for item in report.get("frameworks", [])]
-    _request(portal + "/api/agentguard/connect/workloads", {
+    if previous_session_path.exists() and not (state_dir / "attestation-private.pem").is_file():
+        raise SystemExit("Restore the existing signing key or arrange approved key rotation before reconnecting.")
+    _, public_pem = ensure_attestation_key(state_dir)
+    frameworks = plan["frameworks"]
+    registration = _request(portal + "/api/agentguard/connect/workloads", {
         "session_uuid": session["session_uuid"], "workload_uuid": workload_uuid,
         "name": args.workload_name or root.name, "environment": args.environment,
         "attestation_public_key": public_pem, "frameworks": frameworks,
-        "capabilities": {"signed_manifests": True, "signed_heartbeats": True, "outcome_receipts": True},
-    }, session["access_token"])
+        "capabilities": {"signed_manifests": True, "signed_heartbeats": True, "outcome_receipts": True, "onboarding": summary},
+    }, session["access_token"], no_redirect=True)
+    if guided and registration.get("workload_uuid") != workload_uuid:
+        raise SystemExit("The portal did not confirm this workload ID.")
 
     runtime_base = str(session["runtime"]["api_base"]).rstrip("/")
-    copilot_key = str(session["copilot"]["api_key"])
     from .onboarding_cli import _ir_sha256
     ir_digest = _ir_sha256(ir)
-    state_dir = root / ".agenticdome"
-    state_dir.mkdir(parents=True, exist_ok=True)
     config_path = state_dir / "config.json"
     if not config_path.exists():
         config_path.write_text(json.dumps({
@@ -221,6 +277,15 @@ def run_connect(root: Path, args: Any) -> Dict[str, Any]:
             "deployment": {"preference": "managed", "region": session["runtime"].get("region") or "auto"},
             "source_upload": False,
         }, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    if guided:
+        _write_json(state_dir / "connect-session.json", {
+            "schema": "agenticdome.connect-state.v1", "portal": portal, "tenant_id": session["tenant_id"],
+            "workload_uuid": workload_uuid, "environment": args.environment,
+        })
+        return {"status": "assessed", "workload_uuid": workload_uuid, "assessment": plan,
+                "instructions": quickstart.guidance(plan, session, portal, registration, workload_uuid),
+                "ai_instruction": quickstart.instruction(plan, workload_uuid)}
+    copilot_key = str(session["copilot"]["api_key"])
     previous = {name: os.environ.get(name) for name in ("AGENTICDOME_API_BASE", "AGENTICDOME_COPILOT_API_KEY", "AGENTICDOME_TENANT_ID")}
     os.environ.update({"AGENTICDOME_API_BASE": runtime_base, "AGENTICDOME_COPILOT_API_KEY": copilot_key, "AGENTICDOME_TENANT_ID": session["tenant_id"]})
     try:
@@ -263,8 +328,7 @@ def run_connect(root: Path, args: Any) -> Dict[str, Any]:
 
     resumable = {"schema": "agenticdome.connect-state.v1", "portal": portal, "tenant_id": session["tenant_id"], "session_uuid": session["session_uuid"], "workload_uuid": workload_uuid, "token_expires_at": session["expires_at"], "access_token": session["access_token"]}
     state_path = state_dir / "connect-session.json"
-    state_path.write_text(json.dumps(resumable, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    os.chmod(state_path, 0o600)
+    _write_json(state_path, {**resumable, "environment": args.environment})
     pull_request = None
     if args.open_pr:
         if not args.repository_connection:
@@ -307,6 +371,8 @@ def run_assist(root: Path) -> Dict[str, Any]:
         raise SystemExit("No resumable session exists. Run agenticdome connect first.")
     state = json.loads(state_path.read_text(encoding="utf-8"))
     portal = str(state["portal"]).rstrip("/")
+    if not state.get("access_token"):
+        raise SystemExit("Run agenticdome connect --plan to approve local planning tasks first.")
     token = str(state["access_token"])
     workload = urllib.parse.quote(str(state["workload_uuid"]), safe="")
     listing = _get(portal + "/api/agentguard/connect/tasks?workload_uuid=" + workload, token)

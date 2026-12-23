@@ -383,3 +383,91 @@ def test_large_catalog_still_reports_version_and_attached_tools():
     for state, total in (("not_found", 144), ("disabled", 60)):
         assert len(claims[state]) <= 32
         assert len(claims[state]) + claims["omitted_hooks"][state] == total
+
+
+def test_local_connect_binds_decisions_only_for_matching_private_registration(tmp_path, monkeypatch):
+    from agenticdome_sdk import _startup_report as reports
+    monkeypatch.chdir(tmp_path)
+    for name in list(os.environ):
+        if name.startswith("AGENTICDOME_"):
+            monkeypatch.delenv(name)
+    directory = tmp_path / ".agenticdome"
+    ensure_attestation_key(directory)
+    uuid = str(uuid4())
+    state = directory / "connect-session.json"
+    state.write_text(json.dumps({
+        "schema": "agenticdome.connect-state.v1", "tenant_id": "2", "workload_uuid": uuid,
+        "portal": "https://portal.example",
+    }))
+    state.chmod(0o600)
+    key = "AGENTICDOME_WORKLOAD_UUID"
+    monkeypatch.setenv("AGENTICDOME_TENANT_ID", "3")
+    reports.bind_connected_workload()
+    assert key not in os.environ
+    monkeypatch.setenv("AGENTICDOME_TENANT_ID", "2")
+    monkeypatch.setenv("AGENTICDOME_CONTROL_PLANE_URL", "https://another.example")
+    reports.bind_connected_workload()
+    assert key not in os.environ
+    monkeypatch.delenv("AGENTICDOME_CONTROL_PLANE_URL")
+    other = str(uuid4())
+    monkeypatch.setenv(key, other)
+    reports.bind_connected_workload()
+    assert os.environ[key] == other
+    monkeypatch.delenv(key)
+    reports.bind_connected_workload()
+    assert os.environ[key] == uuid
+
+
+def test_forked_worker_reports_its_own_canary(monkeypatch):
+    from types import SimpleNamespace
+    from agenticdome_sdk import auto
+    recorded = []
+    finder = SimpleNamespace(_canary_proof={"status": "passed"}, reported_pid=-1,
+                             publish=lambda: recorded.append("worker"),
+                             report=lambda: {"pid": os.getpid()}, record_canary=recorded.append)
+    monkeypatch.setattr(auto, "_finder", finder)
+    monkeypatch.setattr(auto, "_run_startup_canary", lambda report: {"status": "incomplete"})
+    monkeypatch.setattr(auto, "_lock", auto._lock)
+    auto._after_fork()
+    assert finder._canary_proof is None
+    assert recorded == []
+    auto.report_worker_startup()
+    assert recorded == ["worker", {"status": "incomplete"}]
+
+
+def test_gunicorn_role_survives_exec_but_not_fork(monkeypatch, tmp_path):
+    import os
+    from agenticdome_sdk import _launch, auto
+    captured = {}
+    monkeypatch.setattr(os, "chdir", lambda *_: None)
+    monkeypatch.setattr(os, "execvpe", lambda exe, args, env: captured.update(env))
+    _launch.launch_python(tmp_path, ["python", "-m", "gunicorn", "main:app"])
+    marker = "AGENTICDOME_GUNICORN_MASTER_PID"
+    monkeypatch.setenv(marker, captured[marker])
+    finder = auto._HookFinder()
+    assert finder.report()["process_role"] == "supervisor"
+    assert auto._run_startup_canary(finder.report()) is None
+    monkeypatch.setenv(marker, str(os.getpid() + 1))
+    assert "process_role" not in finder.report()
+
+
+def test_mounted_proof_key_is_read_only(tmp_path):
+    from agenticdome_sdk.attestation import ensure_attestation_key, mounted_attestation_key
+    private, public = ensure_attestation_key(tmp_path)
+    path = tmp_path / "attestation-private.pem"
+    (tmp_path / "attestation-public.pem").unlink()
+    assert mounted_attestation_key(path) == (private, public)
+    assert list(tmp_path.iterdir()) == [path]
+
+
+def test_canary_pipe_consumed_once(monkeypatch):
+    from agenticdome_sdk import canary
+    import os
+    reader, writer = os.pipe()
+    with os.fdopen(writer, "wb") as stream:
+        stream.write(b"test-only")
+    monkeypatch.setenv("AGENTICDOME_CANARY_KEY_FD", str(reader))
+    monkeypatch.setattr(canary, "AgenticDomeClient", lambda **kw: kw)
+    assert canary._startup_client()["api_key"] == "test-only"
+    assert "AGENTICDOME_CANARY_KEY_FD" not in os.environ
+    assert "api_key" not in canary._startup_client()

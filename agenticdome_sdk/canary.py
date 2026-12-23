@@ -882,7 +882,21 @@ def _existing_proof_matches_startup_binding(proof: Dict[str, Any]) -> bool:
 def _startup_client() -> AgenticDomeClient:
     timeout = float(os.getenv("AGENTICDOME_CANARY_TIMEOUT_S", "1"))
     connect_timeout = float(os.getenv("AGENTICDOME_CANARY_CONNECT_TIMEOUT_S", "0.2"))
-    return AgenticDomeClient(timeout=timeout, connect_timeout=connect_timeout, max_retries=0)
+    options = {}
+    descriptor = os.environ.pop("AGENTICDOME_CANARY_KEY_FD", "")
+    if descriptor:
+        # Host-managed launchers may hand the startup check a one-use pipe.
+        # Do not export the runtime key to the application or its children.
+        import stat
+        fd = int(descriptor)
+        if fd < 3 or not stat.S_ISFIFO(os.fstat(fd).st_mode):
+            raise ValueError("Invalid startup credential pipe")
+        with os.fdopen(fd, "rb") as pipe:
+            key = pipe.read(1025)
+        if not key or len(key) > 1024 or not all(33 <= b <= 126 for b in key):
+            raise ValueError("Invalid startup credential")
+        options["api_key"] = key.decode("ascii")
+    return AgenticDomeClient(timeout=timeout, connect_timeout=connect_timeout, max_retries=0, **options)
 
 
 def _startup_dispatcher(hook_report: Optional[Dict[str, Any]]) -> tuple[str, Optional[Callable[..., Any]]]:
@@ -1333,7 +1347,13 @@ def run_first_block_canary(
     if not _safe_proof_identifier(agent_id, max_length=160):
         reasons.append("Canary proof requires an agent identity")
 
-    private_pem, public_pem = ensure_attestation_key(project / ".agenticdome")
+    mounted = os.getenv("AGENTICDOME_ATTESTATION_KEY_PATH")
+    if mounted:
+        from .attestation import mounted_attestation_key
+
+        private_pem, public_pem = mounted_attestation_key(Path(mounted))
+    else:
+        private_pem, public_pem = ensure_attestation_key(project / ".agenticdome")
     now = datetime.now(timezone.utc).isoformat()
     claims: Dict[str, Any] = {
         "schema": CANARY_SCHEMA,
@@ -1429,6 +1449,7 @@ def maybe_run_startup_canary(root: Path | str = ".", *, hook_report: Optional[Di
         result = run_first_block_canary(
             project,
             client=client,
+            agent_id=os.getenv("AGENTICDOME_CANARY_AGENT_ID") or "agenticdome-canary",
             hook_report=report,
             framework_path=framework_path,
             framework_dispatch=framework_dispatch,

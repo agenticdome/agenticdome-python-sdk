@@ -979,7 +979,7 @@ def _detect_mcp_protection(root: Path, paths: Sequence[Path], languages: Sequenc
     }
 
 
-def inspect_repository(root: Path, *, remote_analysis: bool = True) -> Dict[str, Any]:
+def inspect_repository(root: Path, *, remote_analysis: bool = True, signals=None) -> Dict[str, Any]:
     root = root.resolve()
     languages = set()
     framework_hits: Dict[str, set[str]] = {key: set() for key in FRAMEWORK_MARKERS}
@@ -1017,6 +1017,8 @@ def inspect_repository(root: Path, *, remote_analysis: bool = True) -> Dict[str,
         except OSError:
             scan_gaps["unreadable_files"] = scan_gaps.get("unreadable_files", 0) + 1
             continue
+        if signals is not None:
+            signals.observe(relative, text)
         framework_evidence = _framework_evidence_text(path, text)
         for framework, markers in FRAMEWORK_MARKERS.items():
             source_markers = markers
@@ -3053,7 +3055,9 @@ def build_parser() -> argparse.ArgumentParser:
         login_parser.add_argument("--no-browser", action="store_true", help="Print the approval link for use in another browser.")
         login_parser.add_argument("--allow-insecure-http", action="store_true", help=argparse.SUPPRESS)
 
-    connect_parser = subparsers.add_parser("connect", help="Authenticate, assign a runtime, run private planning, and prepare a reviewable integration.")
+    connect_parser = subparsers.add_parser("connect", help="Approve a workload, assess SDK and MCP coverage, and get startup instructions.")
+    connect_parser.add_argument("--plan", action="store_true", help="Also request private sidecar analysis and prepare a review patch (the original Connect flow)")
+    connect_parser.add_argument("--fixed-startup", action="store_true", help="Recommend integration for a service whose startup command cannot change")
     connect_parser.add_argument("--portal", default="https://www.agenticdome.io")
     connect_parser.add_argument("--workload-name")
     connect_parser.add_argument("--environment", default="development", choices=["development", "test", "staging", "production"])
@@ -3241,7 +3245,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
     if args.command == "connect":
         from .connect import run_connect
-        _print(run_connect(root, args))
+        connected = run_connect(root, args)
+        if connected.get("status") == "assessed":
+            for line in connected["instructions"]:
+                print(line)
+            if connected.get("ai_instruction"):
+                print("\nAI Instruction · for reviewed gaps only\n" + connected["ai_instruction"])
+        else:
+            _print(connected)
         return 0
     if args.command == "assist":
         from .connect import run_assist

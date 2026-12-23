@@ -31,6 +31,19 @@ def canonical_json(value: Dict[str, Any]) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
+def mounted_attestation_key(path: Path) -> tuple[str, str]:
+    """Read an explicitly mounted key without creating or rewriting any files."""
+    from ._startup_report import _small_file
+
+    _, serialization, _, _ = _crypto()
+    private = _small_file(path, 16_384)
+    key = serialization.load_pem_private_key(private.encode("ascii"), password=None)
+    public = key.public_key().public_bytes(
+        serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+    ).decode("ascii")
+    return private, public
+
+
 def ensure_attestation_key(directory: Path) -> tuple[str, str]:
     """Return private/public PEM, creating a local non-uploaded private key once."""
     hashes, serialization, padding, rsa = _crypto()
