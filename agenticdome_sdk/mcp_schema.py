@@ -1,4 +1,4 @@
-"""Bounded MCP input validation. No network access or framework imports.
+"""Bounded MCP input and structured result validation. No network access or framework imports.
 
 Mirrored in app/security/mcp_schema_core.py for independent sidecar packaging.
 The integration suite verifies byte-for-byte parity. Update both copies together.
@@ -41,6 +41,8 @@ def _bounded(value, *, nodes=4096, depth=32):
 def _safe_schema(schema):
     if not isinstance(schema, dict) or schema.get("type") != "object":
         raise McpSchemaError("MCP inputSchema must describe an object")
+    if not isinstance(schema.get("$schema", ""), str):
+        raise McpSchemaError("Invalid MCP schema dialect")
     if schema.get("$schema", "https://json-schema.org/draft/2020-12/schema").rstrip("#") not in {
         "https://json-schema.org/draft/2020-12/schema",
         "https://json-schema.org/draft/2019-09/schema",
@@ -328,22 +330,30 @@ class McpSchemaCache:
             schema = json.loads(raw)
             digest = "sha256:" + hashlib.sha256(raw).hexdigest()
             with self.lock: existing = self.entries.get((scope, name))
-            prepared.append((name, raw, existing[2] if existing and existing[1] == digest else _compile(schema)))
+            output = None
+            size = len(raw)
+            if "outputSchema" in tool:
+                data = _safe_schema(tool["outputSchema"])
+                size += len(data)
+                fingerprint = "sha256:" + hashlib.sha256(data).hexdigest()
+                output = (existing[4] if existing and existing[4] and existing[4][0] == fingerprint
+                          else (fingerprint, _compile(json.loads(data))))
+            prepared.append((name, raw, existing[2] if existing and existing[1] == digest else _compile(schema), output, size))
         changes = []
         with self.lock:
             if replace_scope:
                 for key in list(self.entries):
                     if key[0] == scope and key[1] not in seen:
                         self.bytes -= self.entries.pop(key)[3]
-            for name, raw, validator in prepared:
+            for name, raw, validator, output, size in prepared:
                 key = (scope, name)
                 digest = "sha256:" + hashlib.sha256(raw).hexdigest()
                 old = self.entries.pop(key, None)
                 if old:
                     self.bytes -= old[3]
-                    if old[1] != digest: changes.append(name)
-                self.entries[key] = (time.monotonic() + self.ttl, digest, validator, len(raw))
-                self.bytes += len(raw)
+                    if old[1] != digest or old[4] is not output: changes.append(name)
+                self.entries[key] = (time.monotonic() + self.ttl, digest, validator, size, output)
+                self.bytes += size
                 while len(self.entries) > self.max_entries or self.bytes > self.max_bytes:
                     _, item = self.entries.popitem(last=False)
                     self.bytes -= item[3]
@@ -364,6 +374,43 @@ class McpSchemaCache:
             for key in list(self.entries):
                 if key[0] == scope and key[1] not in names:
                     self.bytes -= self.entries.pop(key)[3]
+
+    def output_contract(self, scope, name):
+        # Retain this snapshot through response review even if the catalogue refreshes.
+        with self.lock:
+            entry = self.entries.get((scope, name))
+            if not entry or entry[0] <= time.monotonic():
+                raise McpSchemaUnavailable("Refresh the MCP catalogue before calling this tool")
+            return entry[4]
+
+    @staticmethod
+    def validate_output(contract, response):
+        if contract is None:
+            return False
+        if not isinstance(response, dict) or ("error" in response) == ("result" in response):
+            raise McpSchemaError("Invalid MCP response envelope")
+        if "error" in response:
+            if not isinstance(response["error"], dict):
+                raise McpSchemaError("Invalid MCP error")
+            return False
+        result = response["result"]
+        if not isinstance(result, dict) or type(result.get("isError", False)) is not bool:
+            raise McpSchemaError("Invalid MCP tool result")
+        if result.get("isError") and "structuredContent" not in result:
+            return False
+        value = result.get("structuredContent")
+        if not isinstance(value, dict):
+            raise McpSchemaError("MCP outputSchema requires structuredContent")
+        token = _budget.set([10000, time.perf_counter() + 0.025])
+        try:
+            _bounded(value)
+            if len(json.dumps(value, allow_nan=False).encode()) > 131072 or next(contract[1].iter_errors(value), None):
+                raise McpSchemaError("MCP structuredContent does not satisfy outputSchema")
+        except Exception:
+            raise McpSchemaError("MCP structuredContent does not satisfy outputSchema") from None
+        finally:
+            _budget.reset(token)
+        return True
 
     def validate(self, scope, name, arguments, *, expected_digest=None):
         key = (scope, name)

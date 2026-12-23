@@ -3099,3 +3099,9 @@ the policy decision and gateway admission.
 ### Shared resource adapters and GraphQL
 
 `OwnershipGuard` and `ResourceRule` verify tenant, resource identity, ownership or explicit entitlements and permitted operations through trusted provider callbacks. Attach the guard to the client or MCP gateway; HTTP approval resume rechecks current facts. `execute_graphql` sends exact prepared JSON through the interpreting sidecar. GraphQL rules use `tool#Mutation.field` and resolved field arguments, never an asserted owner or unused variable. See [resource adapter examples](docs/resource-adapters.md).
+
+## Checking structured MCP results
+
+Fetch `tools/list` for each server and session before calling tools. Configure a stable server identity. Set `require_mcp_schema=True` on the MCP firewall to require a current catalogue. Refresh it when the server changes tool definitions or the cached entry expires.
+
+Where a tool declares a supported object `outputSchema`, the firewall checks successful `structuredContent` against that contract before returning the result. A missing schema provides no output validation. Test a valid result and a result missing a required field. If output review fails, check whether the tool already ran before retrying a write.

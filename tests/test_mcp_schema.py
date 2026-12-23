@@ -71,3 +71,21 @@ def test_expensive_schema_patterns_have_a_deadline():
     started=time.monotonic()
     with pytest.raises(McpSchemaError):cache.validate("scope","tool",{"value":"a"*2000+"!"})
     assert time.monotonic()-started<0.5
+
+
+def test_output_contract_is_independent_and_bound_to_the_admitted_call():
+    cache = McpSchemaCache()
+    cache.install("one", [dict(TOOL, outputSchema={"type":"object","required":["count"],
+        "properties":{"count":{"type":"integer"}}})])
+    contract = cache.output_contract("one", "refund")
+    assert contract
+    cache.install("one", [TOOL])
+    assert cache.output_contract("one", "refund") is None
+    assert cache.validate_output(contract, {"result":{"structuredContent":{"count":1}}})
+    assert not cache.validate_output(contract, {"result":{"isError":True,"content":[]}})
+    for invalid in ({"result":{}}, {"result":{"structuredContent":{"count":"1"}}},
+                    {"result":{"isError":1}}, {"error":{},"result":{}}):
+        with pytest.raises(McpSchemaError):
+            cache.validate_output(contract, invalid)
+    with pytest.raises(McpSchemaUnavailable):
+        cache.output_contract("other", "refund")

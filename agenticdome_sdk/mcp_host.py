@@ -1213,7 +1213,7 @@ class AgenticDomeMCPHostFirewall:
             return result
         return filtered
 
-    async def filter_tools_list_result(self, *, tools_result: Any, context: Dict[str, Any]) -> Any:
+    async def filter_tools_list_result(self, *, tools_result: Any, context: Dict[str, Any], _cache: bool = True) -> Any:
         result = await self._filter_named_list_result(
             list_result=tools_result,
             context=context,
@@ -1224,10 +1224,17 @@ class AgenticDomeMCPHostFirewall:
             allowed_keys=("allowed_tools", "visible_tools"),
             blocked_keys=("blocked_tools", "hidden_tools"),
         )
+        if _cache:
+            self._cache_catalogue(result, context)
+        return result
+
+    def _cache_catalogue(self, result, context):
         tools = result.get("tools", []) if isinstance(result, dict) else result
         scope = self._schema_scope(context)
         if scope and isinstance(tools, list):
             schemas = [tool for tool in tools if isinstance(tool, dict) and "inputSchema" in tool]
+            if any(isinstance(tool, dict) and "outputSchema" in tool and "inputSchema" not in tool for tool in tools):
+                raise MCPToolBlocked("An MCP output contract requires inputSchema")
             if self.require_mcp_schema and len(schemas)!=len(tools): raise MCPToolBlocked("MCP tool definition omitted inputSchema")
             from .mcp_schema import McpSchemaError
             more = isinstance(result,dict) and bool(result.get("nextCursor"))
@@ -1464,7 +1471,7 @@ class AgenticDomeMCPHostFirewall:
         sanitized_response = copy.deepcopy(response)
         result = sanitized_response.get("result")
         if "result" in sanitized_response and method == "tools/list" and self.config.protect_tools_list:
-            sanitized_response["result"] = await self.filter_tools_list_result(tools_result=result, context=context)
+            sanitized_response["result"] = await self.filter_tools_list_result(tools_result=result, context=context, _cache=False)
         elif "result" in sanitized_response and method == "resources/list" and self.config.protect_resources_list:
             sanitized_response["result"] = await self.filter_resources_list_result(resources_result=result, context=context)
         elif "result" in sanitized_response and method == "prompts/list" and self.config.protect_prompts_list:
@@ -1478,12 +1485,24 @@ class AgenticDomeMCPHostFirewall:
             "resources/list": self.config.protect_resources_list,
             "prompts/list": self.config.protect_prompts_list,
         }.get(method, self.config.sanitize_streaming_output)
-        if not enabled:
-            return sanitized_response
-        return await self._sanitize_jsonrpc_payload(
+        catalogue = method == "tools/list" and "result" in sanitized_response
+        def definitions(payload):
+            listing = payload.get("result")
+            tools = listing.get("tools", []) if isinstance(listing, dict) else listing
+            if not isinstance(tools, list):
+                raise MCPToolBlocked("Invalid MCP catalogue")
+            return json.dumps([{k: tool[k] for k in ("name", "inputSchema", "outputSchema") if k in tool}
+                               for tool in tools if isinstance(tool, dict)], sort_keys=True, allow_nan=False)
+        initial = definitions(sanitized_response) if catalogue else None
+        reviewed = await self._sanitize_jsonrpc_payload(
             response=sanitized_response, context=context,
             request_purpose=f"mcp_{method.replace('/', '_')}_output_sanitization",
-        )
+        ) if enabled else sanitized_response
+        if catalogue:
+            if definitions(reviewed) != initial:
+                raise MCPToolBlocked("MCP review changed the tool contract")
+            self._cache_catalogue(reviewed["result"], context)
+        return reviewed
 
     async def review_forwarded_response(
         self,
@@ -1491,6 +1510,7 @@ class AgenticDomeMCPHostFirewall:
         mcp_request: Dict[str, Any],
         response: Dict[str, Any],
         context: Dict[str, Any],
+        _output_contract=None,
     ) -> Dict[str, Any]:
         """Review one upstream JSON-RPC response without forwarding the request.
 
@@ -1502,6 +1522,7 @@ class AgenticDomeMCPHostFirewall:
         method = self._method(mcp_request) if isinstance(mcp_request, dict) else ""
         local_context = dict(context or {})
         local_context["mcp_method"] = method
+        from .mcp_schema import McpSchemaError
         try:
             if isinstance(mcp_request, dict) and "id" in mcp_request and (
                 not self._valid_jsonrpc_id(mcp_request["id"])
@@ -1511,12 +1532,24 @@ class AgenticDomeMCPHostFirewall:
                 or response.get("id") != mcp_request["id"]
             ):
                 raise MCPToolBlocked("MCP response ID does not match the request")
-            return await self._sanitize_forwarded_response(
+
+            contract = _output_contract
+            if method == "tools/call" and not contract:
+                scope = self._schema_scope(local_context)
+                name = self._extract_tool_call(mcp_request)[0]
+                if scope and (self.require_mcp_schema or self.mcp_schemas.available(scope, name)):
+                    contract = self.mcp_schemas.output_contract(scope, name)
+            self.mcp_schemas.validate_output(contract, response)
+            reviewed = await self._sanitize_forwarded_response(
                 method=method,
                 response=response,
                 context=local_context,
             )
-        except MCPToolBlocked as exc:
+            self.mcp_schemas.validate_output(contract, reviewed)
+            if contract and response.get("result", {}).get("isError") != reviewed.get("result", {}).get("isError"):
+                raise MCPToolBlocked("MCP response changed error status")
+            return reviewed
+        except (MCPToolBlocked, McpSchemaError) as exc:
             return self.jsonrpc_error(
                 mcp_request.get("id") if isinstance(mcp_request, dict) else None,
                 -32000,
@@ -1577,6 +1610,12 @@ class AgenticDomeMCPHostFirewall:
             self.lifecycle_reporter.outcome(lifecycle, "not_attempted")
             return gated
 
+        output_contract = None
+        if method == "tools/call":
+            scope = self._schema_scope(local_context)
+            name = self._extract_tool_call(gated)[0]
+            if scope and self.mcp_schemas.available(scope, name):
+                output_contract = self.mcp_schemas.output_contract(scope, name)
         admitted_arguments = self._extract_tool_call(gated)[1] if method == "tools/call" else self._params(gated)
         lifecycle = self.lifecycle_reporter.with_arguments(lifecycle, admitted_arguments)
         if decision_evidence.get("verdict") in {"ALLOWED", "REDACTED"} and decision_evidence.get("reason") != "fail-open":
@@ -1604,6 +1643,9 @@ class AgenticDomeMCPHostFirewall:
         finally:
             if manual_token is not None:
                 _manual_tool_call.reset(manual_token)
+        if output_contract and (hasattr(response, "__aiter__") or inspect.isgenerator(response)):
+            self.lifecycle_reporter.outcome(lifecycle, "rejected")
+            return self.jsonrpc_error(self._request_id(mcp_request), -32000, "A complete MCP response is required for output schema verification")
         if self.config.sanitize_streaming_output and hasattr(response, "__aiter__"):
             self.lifecycle_reporter.outcome(lifecycle, "accepted")
             return self.sanitize_streaming_response(chunks=response, context=local_context)
@@ -1617,7 +1659,7 @@ class AgenticDomeMCPHostFirewall:
         reviewed = await self.review_forwarded_response(
             mcp_request=mcp_request,
             response=response,
-            context=local_context,
+            context=local_context, _output_contract=output_contract,
         )
         self.lifecycle_reporter.outcome(lifecycle, "rejected" if isinstance(reviewed, dict) and "error" in reviewed else "succeeded")
         return reviewed

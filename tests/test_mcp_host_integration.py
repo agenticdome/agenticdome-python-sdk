@@ -813,3 +813,18 @@ def test_streaming_response_sanitization():
     result = asyncio.run(run())
 
     assert result[0]["result"]["content"][0]["text"] == "safe chunk"
+
+
+def test_output_schema_checked_even_without_output_redaction():
+    host = make_firewall(mcp_server_id="directory", sanitize_tool_output=False, protect_tools_list=False)
+    tools = [{"name":"search_crm","inputSchema":{"type":"object"},
+              "outputSchema":{"type":"object","required":["count"],"properties":{"count":{"type":"integer"}}}}]
+
+    def review(request, result):
+        return asyncio.run(host.review_forwarded_response(mcp_request=request,
+            response={"jsonrpc":"2.0","id":request["id"],"result":result}, context={}))
+
+    assert "result" in review({"jsonrpc":"2.0","id":1,"method":"tools/list"}, {"tools":tools})
+    assert "result" in review(tools_call(), {"structuredContent":{"count":7}})
+    assert "error" in review(tools_call(), {"structuredContent":{"count":"7"}})
+    assert "error" in review(tools_call(), {"content":[]})
