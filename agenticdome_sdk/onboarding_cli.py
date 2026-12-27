@@ -979,6 +979,24 @@ def _detect_mcp_protection(root: Path, paths: Sequence[Path], languages: Sequenc
     }
 
 
+def _guarded_executor_lines(text: str) -> set[int]:
+    """Find actual SDK decorators, excluding comments and documentation examples."""
+    if "guarded_tool_executor" not in text:
+        return set()
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError):
+        return set()
+    names = {alias.asname or alias.name
+             for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
+             and node.module == "agenticdome_sdk.generic_python" and not node.level
+             for alias in node.names if alias.name == "guarded_tool_executor"}
+    return {fn.lineno for fn in ast.walk(tree)
+            if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))
+            for decorator in fn.decorator_list if isinstance(decorator, ast.Call)
+            and isinstance(decorator.func, ast.Name) and decorator.func.id in names}
+
+
 def inspect_repository(root: Path, *, remote_analysis: bool = True, signals=None) -> Dict[str, Any]:
     root = root.resolve()
     languages = set()
@@ -1034,9 +1052,10 @@ def inspect_repository(root: Path, *, remote_analysis: bool = True, signals=None
         if suffix not in {".py", ".pyi", ".js", ".jsx", ".ts", ".tsx"}:
             continue
         semantic_paths.append(path)
+        executor_lines = _guarded_executor_lines(text) if suffix == ".py" else set()
         for line_number, line in enumerate(text.splitlines(), start=1):
             for boundary, patterns in BOUNDARY_PATTERNS.items():
-                if any(pattern.search(line) for pattern in patterns):
+                if (boundary == "tool_execution" and line_number in executor_lines) or any(pattern.search(line) for pattern in patterns):
                     boundaries.append({
                         "boundary": boundary,
                         "path": relative,

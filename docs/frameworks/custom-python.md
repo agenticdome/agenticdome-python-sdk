@@ -48,7 +48,11 @@ authorization call:
 ```python
 from agenticdome_sdk.generic_python import guarded_tool_executor
 
-@guarded_tool_executor
+from agenticdome_sdk import AgenticDomeClient
+
+client = AgenticDomeClient(mode="live", execution_broker_mode="enforce")
+
+@guarded_tool_executor(client=client)
 def execute_tool(tool_name, tool_args, agent_id, session_id, registered_tools):
     action = registered_tools[tool_name]
     return action(**tool_args)
@@ -75,7 +79,7 @@ def secured_customer_lookup(
     customer_id: str,
     execute_customer_lookup: Callable[[str], Any],
 ) -> Dict[str, Any]:
-    client = AgenticDomeClient()
+    client = AgenticDomeClient(mode="live", execution_broker_mode="enforce")
     decision = client.guardrail_validate(
         text="Support agent requests a customer lookup.",
         agent_id="support-agent",
@@ -86,11 +90,12 @@ def secured_customer_lookup(
         tool_args={"customer_id": customer_id},
     )
 
-    if decision.get("verdict") == "BLOCKED":
-        raise PermissionError(decision.get("reason", "Action blocked"))
-
-    effective_args = decision.get("sanitized_tool_args") or {"customer_id": customer_id}
-    raw_output = execute_customer_lookup(str(effective_args["customer_id"]))
+    if decision.get("verdict") != "ALLOWED":
+        raise PermissionError("Action unavailable or denied")
+    for field in ("sanitized_tool_args", "sanitized_args"):
+        if field in decision and decision[field] != {"customer_id": customer_id}:
+            raise PermissionError("Review and authorise the replacement before execution")
+    raw_output = execute_customer_lookup(customer_id)
     return client.mesh_validate(
         agent_id="support-agent",
         session_id="stable-session-id",
@@ -107,6 +112,17 @@ moment.
 
 See the [core client API guide](../../README.md#core-sdk-client-custom-runtimes)
 for prompt, tool, A2A, DLP, incident and brokered-execution examples.
+
+## Test a deployed dispatcher
+
+A startup sample checks its own route. For a custom dispatcher use Connect → SDK →
+Step 6 to download `agenticdome_check.py`. Integrate its async adapter once with
+two synthetic inputs for the same tool and replace only the final side effect.
+Run the pair after deployment and require one allowed invocation, zero denied
+invocations and matching tenant receipts. A timeout, missing permit or SDK
+exception alone cannot prove a policy denial. An early screening block does
+not demonstrate denial at the execution broker. This diagnostic does not
+promote a release or add to operational enforcement counts.
 
 ## Launch checks
 

@@ -1628,3 +1628,17 @@ def test_openclaw_verify_does_not_pass_when_combined_mcp_proof_fails(tmp_path, m
     assert result["ready"] is False
     assert result["mcp_verification"]["ready"] is False
     assert result["openclaw_verification"]["ready"] is True
+
+
+def test_inspector_recognises_custom_executor_decorator_once(tmp_path):
+    (tmp_path / "app.py").write_text(
+        "from agenticdome_sdk.generic_python import guarded_tool_executor as protect_action\n"
+        "# @guarded_tool_executor(client=c)\n"
+        "@protect_action(client=c)\n"
+        "def dispatch_local(**kwargs): return 1\n"
+        "@protect_action(client=c)\n"
+        "async def execute_tool(**kwargs): return 2\n"
+    )
+    report = inspect_repository(tmp_path, remote_analysis=False)
+    assert report["boundary_counts"]["tool_execution"] == 2
+    assert not onboarding_cli._guarded_executor_lines('"""@guarded_tool_executor(client=c)"""')

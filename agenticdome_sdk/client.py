@@ -739,6 +739,11 @@ class AgenticDomeClient:
             # Gateway guards already verify direct workload proofs.
             if path not in {"/gateway/v1/guard", "/gateway/v1/guard/ready"}:
                 headers = self._managed_headers(path, json_body, headers, allow_redirects=allow_redirects)
+        from ._registration_proof import proof
+        registration = proof(path, headers.get("X-Tenant-Id"), json_body) if method.upper() == "POST" else None
+        if registration:
+            headers["X-AgenticDome-Registration"] = registration
+            allow_redirects = False
         request_options = {} if allow_redirects is None else {"allow_redirects": allow_redirects}
         response = self.session.request(
             method=method.upper(),
@@ -759,6 +764,8 @@ class AgenticDomeClient:
                 message = response.text
             raise AgenticDomeHTTPError(response.status_code, message, response.text)
 
+        if registration and response.headers.get("X-AgenticDome-Registration") != "verified":
+            raise AgenticDomeError("Update the assigned sidecar to verify signed workload decisions")
         if not response.text.strip():
             return {}
 
@@ -1188,9 +1195,18 @@ class AgenticDomeClient:
                         raise AgenticDomeError("Assigned sidecar did not return a valid Execution Broker policy contract")
                     resolved_broker_mode = contract["mode"]
                 broker = response.get("broker") if isinstance(response.get("broker"), dict) else {}
-                verified = bool(broker.get("verified")) and bool(broker.get("token_consumed"))
+                verified = broker.get("verified") is True and broker.get("token_consumed") is True
                 must_enforce = resolved_broker_mode == "enforce" or execution_broker is True
-                if must_enforce and (self.is_simulation or not verified):
+                # A verified test denial cannot have a consumed permit. Keep the denial
+                # visible to the inert adapter without relaxing ordinary enforce mode.
+                from ._registration_proof import executor_session
+                diagnostic_denial = (
+                    executor_session.get() is not None and executor_session.get() == session_id
+                    and response.get("verdict") in ("BLOCKED", "DENIED")
+                    and broker.get("verified") is False and broker.get("token_consumed") is False
+                    and not response.get("decision_token") and not response.get("execution_receipt")
+                )
+                if must_enforce and (self.is_simulation or (not verified and not diagnostic_denial)):
                     raise AgenticDomeError(
                         "AgenticDome execution broker did not return a verified, atomically consumed decision"
                     )
