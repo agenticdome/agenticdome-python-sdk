@@ -51,7 +51,11 @@ def proof(path, tenant, body):
 
     stamp, nonce = str(int(time.time())), uuid.uuid4().hex
     digest = hashlib.sha256(canonical_json(body)).hexdigest()
-    mode = "executor" if check else "action"
+    # Token consumption verifies a prior decision and carries no request purpose.
+    # It still needs a signed action, never the diagnostic penalty exemption.
+    verify = (path == "/a2a" and body.get("method") == "actions/call"
+              and (body.get("params") or {}).get("name") == "security.decision.verify")
+    mode = "executor" if check and not verify else "action"
     claims = ["agenticdome.decision.v1", str(tenant), path, workload, mode, stamp, nonce, digest]
     signature = key.sign(canonical_json(claims), padding.PKCS1v15(), hashes.SHA256())
     return ".".join((workload, mode, stamp, nonce, base64.b64encode(signature).decode("ascii")))

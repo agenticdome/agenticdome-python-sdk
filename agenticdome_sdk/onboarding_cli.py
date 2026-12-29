@@ -726,13 +726,13 @@ def _mcp_evidence_id(kind: str, relative: str, line: int) -> str:
 
 
 def _agenticdome_policy_probe_spans(text: str) -> Dict[int, List[Tuple[int, int]]]:
-    """Mask only a confirmed AgenticDome policy call's MCP method literal.
+    """Mask precise policy probes and comparisons against a tool label.
 
     A policy client can use the MCP JSON-RPC envelope without forwarding
     customer MCP tools. Keep all other MCP calls in the same file visible.
     Unparseable or ambiguous source receives no exception.
     """
-    if "tools/call" not in text or "guardrail.validate" not in text:
+    if "tools/call" not in text:
         return {}
     try:
         module = ast.parse(text)
@@ -768,6 +768,17 @@ def _agenticdome_policy_probe_spans(text: str) -> Dict[int, List[Tuple[int, int]
         policy_url_names.update(target.id for target in targets if isinstance(target, ast.Name))
 
     spans: Dict[int, List[Tuple[int, int]]] = {}
+    # Looking at a normalised tool label is local classification. Mask the
+    # prefix literal alone, leaving RPC envelopes and calls on this line visible.
+    for node in ast.walk(module):
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "startswith" and node.args
+                and is_literal(node.args[0], "mcp.tools/call:")):
+            label = node.args[0]
+            if label.lineno == label.end_lineno:
+                spans.setdefault(label.lineno, []).append((label.col_offset, label.end_col_offset))
+    if "guardrail.validate" not in text:
+        return spans
     for function in ast.walk(module):
         if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
@@ -3076,6 +3087,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     connect_parser = subparsers.add_parser("connect", help="Approve a workload, assess SDK and MCP coverage, and get startup instructions.")
     connect_parser.add_argument("--plan", action="store_true", help="Also request private sidecar analysis and prepare a review patch (the original Connect flow)")
+    connect_parser.add_argument("--include-tool-inputs", action="store_true",
+                                help="Guided Connect only. Include a reviewable list of Python tool and input names and simple types. Never sends values.")
     connect_parser.add_argument("--fixed-startup", action="store_true", help="Recommend integration for a service whose startup command cannot change")
     connect_parser.add_argument("--portal", default="https://www.agenticdome.io")
     connect_parser.add_argument("--workload-name")

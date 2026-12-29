@@ -208,6 +208,9 @@ def run_connect(root: Path, args: Any) -> Dict[str, Any]:
         approval = urlsplit(url)
         if (approval.scheme, approval.netloc) != (urlsplit(portal).scheme, urlsplit(portal).netloc):
             raise SystemExit("Approval must use the selected portal.")
+    include_inputs = bool(getattr(args, "include_tool_inputs", False))
+    if include_inputs and not guided:
+        raise SystemExit("--include-tool-inputs requires guided Connect without --plan or --open-pr.")
     _check_connect_directory(root)
     session = approve_cli_device(portal, {"scopes": ["workload:write"] if guided else SCOPES},
                                  no_browser=args.no_browser, validate_browser_url=same_origin)
@@ -217,6 +220,7 @@ def run_connect(root: Path, args: Any) -> Dict[str, Any]:
         raise SystemExit("No eligible runtime or planning service is assigned. Check your tenant and runtime in Connect.")
     state_dir = _check_connect_directory(root)
     signals = quickstart.Signals()
+    signals.include_tool_inputs = include_inputs
     report = inspect_repository(root, remote_analysis=False, signals=signals)
     if report.get("scope", {}).get("complete") is not True:
         raise SystemExit(_scope_gap_message(report))
@@ -227,6 +231,9 @@ def run_connect(root: Path, args: Any) -> Dict[str, Any]:
     summary = {k: plan[k] for k in ("method", "reasons", "automatic", "explicit", "mcp", "roles")}
     if re.fullmatch(r"[0-9][0-9A-Za-z.+_-]{0,63}", version):
         summary["sdk_version"] = version
+    if include_inputs:
+        summary["tool_inputs"] = signals.tool_inputs
+        print("Optional input inventory: up to 25 Python definitions or call sites, 20 fields each. Check the names before confirming.")
     if guided:
         print("Connect · confirm this workload and the metadata sent to your portal")
         print(json.dumps({"tenant": session["tenant_id"], "name": name, "environment": args.environment,

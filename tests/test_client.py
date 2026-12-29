@@ -505,3 +505,20 @@ def test_empty_json_response_returns_empty_dict(mock_request, client):
     result = client.get_mesh_topology()
 
     assert result == {}
+
+
+def test_executor_token_consumption_keeps_normal_signature(monkeypatch, tmp_path):
+    from agenticdome_sdk._registration_proof import proof, executor_session
+    from agenticdome_sdk.attestation import ensure_attestation_key
+    ensure_attestation_key(tmp_path)
+    monkeypatch.setenv("AGENTICDOME_TENANT_ID", "2")
+    monkeypatch.setenv("AGENTICDOME_WORKLOAD_UUID", "00000000-0000-4000-8000-000000000002")
+    monkeypatch.setenv("AGENTICDOME_ATTESTATION_KEY_PATH", str(tmp_path / "attestation-private.pem"))
+    session = "sdk-check-" + "a" * 32 + "-allow"
+    marker = executor_session.set(session)
+    try:
+        for rpc, mode in [("security.decision.verify", "action"), ("security.tool.authorize", "executor")]:
+            payload = {"method": "actions/call", "params": {"name": rpc, "arguments": {"session_id": session}}}
+            assert proof("/a2a", "2", payload).split(".")[1] == mode
+    finally:
+        executor_session.reset(marker)

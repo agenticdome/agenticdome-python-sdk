@@ -143,3 +143,38 @@ def test_explicit_path_registers_only_the_selected_workload(portal, tmp_path):
     _command.main(["--path", str(app), *CMD])
     assert (app / ".agenticdome/connect-session.json").is_file()
     assert not (tmp_path / ".agenticdome").exists()
+
+
+def test_optional_inputs_are_bounded_and_do_not_export_values(portal, capsys):
+    Path("app.py").write_text("""
+@server.tool(name="docs.read")
+def read(query: str, limit: int = 12389, secret_token: str = 'do-not-publish'):
+    raise RuntimeError("not imported")
+client.check(tool_name="ops.send", tool_platform="python", tool_args={"user_id": "never-upload", "password": "hidden"})
+client.check(tool_name=dynamic, tool_args={"wrong": "not collected"})
+""")
+    _command.main(CMD)
+    assert "tool_inputs" not in portal[-1]["capabilities"]["onboarding"]
+    _command.main(CMD + ["--include-tool-inputs"])
+    rows = portal[-1]["capabilities"]["onboarding"]["tool_inputs"]
+    assert rows == [
+        {"tool": "docs.read", "source": "signature", "fields": [
+            {"name": "query", "type": "string", "required": True},
+            {"name": "limit", "type": "integer", "required": False}]},
+        {"tool": "ops.send", "platform": "python", "source": "call", "fields": [
+            {"name": "user_id", "type": "unknown"}]},
+    ]
+    sent = json.dumps(portal) + capsys.readouterr().out
+    for value in ("never-upload", "do-not-publish", "secret_token", "12389"):
+        assert value not in sent
+
+
+def test_optional_inputs_respect_scope_and_limits():
+    s = quickstart.Signals()
+    s.include_tool_inputs = True
+    code = "\n".join(f"@tool\ndef task{i}(" + ",".join(f"arg{j}" for j in range(30)) + "): pass" for i in range(40))
+    s.observe("tests/mock.py", code)
+    assert not s.tool_inputs
+    s.observe("app.py", code)
+    assert len(s.tool_inputs) == 25
+    assert all(len(t["fields"]) == 20 for t in s.tool_inputs)

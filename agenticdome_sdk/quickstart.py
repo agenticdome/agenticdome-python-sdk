@@ -29,6 +29,8 @@ class Signals:
         self.fastmcp = False
         self.client = False
         self.desktop = False
+        self.include_tool_inputs = False
+        self.tool_inputs = []
 
     def observe(self, relative, text):
         parts = Path(relative).parts
@@ -54,6 +56,8 @@ class Signals:
             tree = ast.parse(text)
         except (SyntaxError, ValueError, RecursionError):
             return
+        if self.include_tool_inputs:
+            _collect_inputs(tree, self.tool_inputs)
         # Detect a service that already invokes the launcher in a wrapper.
         for node in ast.walk(tree):
             if isinstance(node, (ast.Tuple, ast.List)) and len(node.elts) >= 3:
@@ -246,3 +250,60 @@ def instruction(plan, workload):
         "Exercise harmless allowed and denied actions with a handler spy and match both decisions on the assigned plane. "
         "Record remaining gaps and evidence in AgenticDome_Integration.md using this workload’s portal AI Instruction."
     )
+
+
+# Only literal identifiers and fixed type labels may cross the Connect boundary.
+# Never evaluate annotations, import the inspected project or serialise defaults.
+def _collect_inputs(tree, collected):
+    def name(value):
+        if (isinstance(value, str) and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]{0,79}", value)
+                and not re.search(r"(?i)password|secret|token|credential|authorization|cookie|private.?key|api.?key|sk-|ghp_|AKIA", value)):
+            return value
+        return None
+
+    def literal(node):
+        return node.value if isinstance(node, ast.Constant) else None
+
+    types = {"str": "string", "int": "integer", "float": "number", "bool": "boolean",
+             "list": "array", "dict": "object", "List": "array", "Dict": "object"}
+
+    def add(tool, source, fields, platform=None):
+        if not name(tool) or not fields or len(collected) >= 25:
+            return
+        row = {"tool": tool, "source": source, "fields": fields}
+        if name(platform) and platform == platform.lower():
+            row["platform"] = platform
+        if row not in collected:
+            collected.append(row)
+
+    for node in ast.walk(tree):
+        if len(collected) >= 25:
+            break
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for dec in node.decorator_list:
+                fn = dec.func if isinstance(dec, ast.Call) else dec
+                label = getattr(fn, "attr", getattr(fn, "id", ""))
+                if label not in {"tool", "function_tool", "secure_tool", "tool_guard"}:
+                    continue
+                opts = {k.arg: literal(k.value) for k in dec.keywords} if isinstance(dec, ast.Call) else {}
+                fallback = literal(dec.args[0]) if isinstance(dec, ast.Call) and dec.args else node.name
+                tool = opts.get("tool_name", opts.get("name", opts.get("name_override", fallback)))
+                fields = []
+                positional = node.args.posonlyargs + node.args.args
+                required = len(positional) - len(node.args.defaults)
+                for i, arg in enumerate(positional + node.args.kwonlyargs):
+                    if arg.arg in {"self", "cls", "ctx", "context"} or not name(arg.arg):
+                        continue
+                    annotation = arg.annotation
+                    if isinstance(annotation, ast.Subscript):
+                        annotation = annotation.value
+                    needed = i < required if i < len(positional) else node.args.kw_defaults[i - len(positional)] is None
+                    fields.append({"name": arg.arg, "type": types.get(getattr(annotation, "id", ""), "unknown"),
+                                   "required": needed})
+                add(tool, "signature", fields[:20], opts.get("tool_platform"))
+        elif isinstance(node, ast.Call):
+            opts = {k.arg: k.value for k in node.keywords}
+            args = opts.get("tool_args")
+            if isinstance(args, ast.Dict) and "tool_name" in opts:
+                fields = [{"name": literal(key), "type": "unknown"} for key in args.keys if name(literal(key))]
+                add(literal(opts["tool_name"]), "call", fields[:20], literal(opts.get("tool_platform")))

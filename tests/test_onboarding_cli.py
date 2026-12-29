@@ -1642,3 +1642,12 @@ def test_inspector_recognises_custom_executor_decorator_once(tmp_path):
     report = inspect_repository(tmp_path, remote_analysis=False)
     assert report["boundary_counts"]["tool_execution"] == 2
     assert not onboarding_cli._guarded_executor_lines('"""@guarded_tool_executor(client=c)"""')
+
+
+def test_mcp_tool_label_comparison_is_not_a_transport(tmp_path):
+    source = tmp_path / "classify.py"
+    predicate = 'tool.startswith("mcp.tools/call:")'
+    source.write_text(predicate, encoding="utf-8")
+    assert not inspect_repository(tmp_path, remote_analysis=False)["mcp_protection"]["detected"]
+    source.write_text(predicate + ' and send({"method": "tools/call"})', encoding="utf-8")
+    assert inspect_repository(tmp_path, remote_analysis=False)["mcp_protection"]["detected"]
