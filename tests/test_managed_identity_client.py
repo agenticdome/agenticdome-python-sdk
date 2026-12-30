@@ -193,3 +193,22 @@ def test_concurrent_delegated_tasks_keep_their_own_identity_and_clear_on_exit(cl
         assert second['X-AgenticDome-Delegation-Token']=='second-delegation' and second['X-AgenticDome-Task-Id']=='case-2'
     asyncio.run(run())
     assert 'X-AgenticDome-Delegation-Token' not in client._headers()
+
+
+@pytest.mark.parametrize("reason", ["specialist_approval_required", "other"])
+def test_approval_guidance_only_for_proven_deployment_refusals(client, monkeypatch, reason):
+    from types import SimpleNamespace
+    from agenticdome_sdk.client import AgenticDomeHTTPError
+    monkeypatch.setenv("AGENTICDOME_IDENTITY_DEPLOYMENT", "staging")
+    monkeypatch.setenv("AGENTICDOME_AGENT_CREDENTIAL", "deployment-secret")
+    calls = []
+    def refuse(**kwargs):
+        calls.append(kwargs["url"])
+        return SimpleNamespace(ok=False, status_code=403, text="untrusted",
+                               headers={"X-AgenticDome-Identity-Reason": reason})
+    monkeypatch.setattr(client.session, "request", refuse)
+    with pytest.raises(AgenticDomeHTTPError) as error:
+        client._request("POST", "/tools/guardrail/validate", json_body={"agent_id":"reports"})
+    assert ("review Callers" in str(error.value)) == (reason == "specialist_approval_required")
+    assert "deployment-secret" not in str(error.value)
+    assert len(calls) == 1 and calls[0].endswith("/identity/v1/enrol")

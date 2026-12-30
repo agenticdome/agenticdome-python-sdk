@@ -153,7 +153,30 @@ class StartupReporter:
         self._observed_at_ms = 0
         self._lock = threading.Lock()
         self._thread = None
+        self._current = None
+        self._timer = None
         atexit.register(self._finish)
+
+    def _changed(self):
+        if self._pid != os.getpid():
+            return
+        with self._lock:
+            if self._current is None or self._timer is not None:
+                return
+            self._timer = threading.Timer(2.0, self._flush_inventory)
+            self._timer.daemon = True
+            self._timer.start()
+
+    def _flush_inventory(self):
+        import time
+        with self._lock:
+            self._timer = None
+            if self._current is None:
+                return
+            self._latest = dict(self._current, observed_at=time.time())
+            if self._thread is None:
+                self._thread = threading.Thread(target=self._send_pending, daemon=True)
+                self._thread.start()
 
     def submit(self, report: dict) -> None:
         if report.get("process_role") == "supervisor":
@@ -163,7 +186,10 @@ class StartupReporter:
                 self._latest = report
                 self._send_pending()
             return
+        from . import specialists
         with self._lock:
+            self._current = report
+            specialists.bind(self._changed)
             self._latest = report
             if self._thread is None:
                 self._thread = threading.Thread(target=self._send_pending, name="agenticdome-startup-report", daemon=True)
@@ -221,6 +247,16 @@ class StartupReporter:
         if canary_proof is not None:
             claims["canary_proof"] = canary_proof
         _bound_claims(claims)
+        # Preserve hook and canary evidence first, even on a large installation.
+        if report.get("process_role") != "supervisor":
+            from . import specialists
+            inventory = specialists.snapshot()
+            if inventory:
+                claims["specialists"] = inventory[:40]
+                claims["specialists_partial"] = len(inventory) > 40
+                while claims["specialists"] and len(canonical_json(claims)) > 14500:
+                    claims["specialists"].pop()
+                    claims["specialists_partial"] = True
         payload = canonical_json({**claims, "signature": sign_claims(claims, private_key)})
         if len(payload) <= 16_384:
             from urllib.request import HTTPRedirectHandler, Request, build_opener

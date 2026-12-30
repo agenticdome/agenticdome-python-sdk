@@ -152,7 +152,7 @@ FRAMEWORK_HOOK_CATALOG: Dict[str, Dict[str, Any]] = {
         ["input_node", "transition_node", "output_node", "as_langchain_middleware"],
         packages={
             "langgraph": {"min":"1.2.9","max":"1.3.6"},
-            "langchain-core": {"min":"1.5.0","max":"1.9.7"},
+            "langchain-core": {"min":"1.5.0","max":"1.9.8"},
         },
         native_modules=[
             {"module": "langgraph.graph", "attrs": ["StateGraph"]},
@@ -280,7 +280,7 @@ FRAMEWORK_HOOK_CATALOG: Dict[str, Dict[str, Any]] = {
         "agenticdome_sdk.integrations.aws_bedrock",
         "AgenticDomeAWSBedrockFirewall",
         ["converse_securely", "wrap_tool_handler", "wrap_action_group_lambda"],
-        packages={"boto3": {"min":"1.43.25","max":"1.45.9"}},
+        packages={"boto3": {"min":"1.43.25","max":"1.45.10"}},
         native_modules=[{"module": "boto3", "attrs": ["client"]}],
         native_smoke={"module": "agenticdome_sdk.integrations.aws_bedrock", "call": "wrap_tool_handler"},
         docs="docs/frameworks/aws-bedrock.md",
@@ -465,7 +465,7 @@ _HARNESS_VERIFICATION: Dict[str, Dict[str, Any]] = {
 _PACKAGE_CERTIFICATION_DATES: Dict[str, Dict[str, str]] = {
     "crewai": {"crewai":"2026-12-29"},
     "pydanticai": {"pydantic-ai": "2026-12-29"},
-    "langgraph": {"langgraph": "2026-12-29", "langchain-core": "2026-12-29"},
+    "langgraph": {"langgraph": "2026-12-29", "langchain-core": "2026-12-30"},
     "autogen": {"autogen-agentchat": "2026-07-26"},
     "foundry": {"azure-ai-projects": "2026-12-22", "azure-identity": "2026-12-04"},
     "openai-agents": {"openai-agents": "2026-12-29"},
@@ -474,7 +474,7 @@ _PACKAGE_CERTIFICATION_DATES: Dict[str, Dict[str, str]] = {
     "agno": {"agno": "2026-12-29"},
     "google-adk": {"google-adk": "2026-12-22"},
     "llamaindex": {"llama-index": "2026-12-04"},
-    "bedrock": {"boto3": "2026-12-29"},
+    "bedrock": {"boto3": "2026-12-30"},
     "mcp": {"mcp": "2026-12-22"},
 }
 

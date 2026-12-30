@@ -108,6 +108,8 @@ def attach(module):
             else:
                 firewall = worker.firewall
             agent_id = config.agent_id or str(getattr(context.agent, "id", None) or "crewai-agent")
+            from .specialists import observe as inventory
+            inventory("framework", agent_id, "crewai", tool=getattr(context, "tool_name", None))
             session_id = firewall.session_id(
                 getattr(context, "session_id", None) or getattr(context.task, "id", None), context
             )

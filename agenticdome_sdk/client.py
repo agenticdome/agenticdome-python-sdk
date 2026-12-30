@@ -137,6 +137,14 @@ class AgenticDomeHTTPError(AgenticDomeError):
         super().__init__(f"[{status_code}] {message}")
 
 
+def _check_identity_refusal(response):
+    if (response.status_code == 403 and
+            (getattr(response, "headers", None) or {}).get("X-AgenticDome-Identity-Reason") == "specialist_approval_required"):
+        raise AgenticDomeHTTPError(403, "Caller identity approval required. Open Connect → SDK, choose this "
+                                  "application and environment, then review Callers with a tenant manager. "
+                                  "Access remains blocked.")
+
+
 class ApprovalRequired(AgenticDomeError):
     """A prepared action is paused. Preserve it and resume only after review."""
 
@@ -473,6 +481,8 @@ class AgenticDomeClient:
         context=body.get('policy_context') if isinstance(body.get('policy_context'),dict) else {}
         native=body.get('agent_id') or headers.get('X-AgenticDome-Agent-Id') or 'application'
         framework=context.get('platform') or body.get('platform') or headers.get('X-AgenticDome-Agent-Framework') or 'gateway'
+        from .specialists import observe as inventory
+        inventory("runtime", native, framework, parent=body.get("source_agent_id"), tool=body.get("tool_name"))
         explicit=headers.get('X-AgenticDome-Agent-Token')
         proof=explicit or headers.get('X-AgenticDome-Agent-Credential') or headers.get('X-AgenticDome-Workload-Token') or ''
         cache_key=hashlib.sha256(json.dumps([headers.get('X-Tenant-Id'),headers.get('X-AgenticDome-Deployment'),native,framework,proof]).encode()).hexdigest()
@@ -492,6 +502,8 @@ class AgenticDomeClient:
                 redirect_options = {} if allow_redirects is None else {"allow_redirects": allow_redirects}
                 result=self.session.request(method='POST',url=self.api_base+endpoint,headers=clean,json=payload,timeout=self._timeout_tuple(None),**redirect_options)
                 if not result.ok or (allow_redirects is False and 300 <= result.status_code < 400):
+                    if not explicit:
+                        _check_identity_refusal(result)
                     raise AgenticDomeHTTPError(result.status_code,'Managed identity could not be verified. Check deployment approval and update the assigned sidecar.',result.text)
                 issued=result.json()
                 if explicit:
@@ -757,6 +769,8 @@ class AgenticDomeClient:
         if allow_redirects is False and 300 <= response.status_code < 400:
             raise AgenticDomeHTTPError(response.status_code, "Gateway redirects are not allowed", "")
         if not response.ok:
+            if path in ("/identity/v1/enrol", "/identity/v1/workload"):
+                _check_identity_refusal(response)
             try:
                 payload = response.json()
                 message = payload.get("detail") or payload.get("message") or payload.get("error") or response.text

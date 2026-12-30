@@ -77,6 +77,11 @@ def test_startup_report_signs_only_registered_workload_metadata(tmp_path, monkey
     finally:
         auto._finder = None
 
+    from agenticdome_sdk import specialists
+    monkeypatch.setenv("AGENTICDOME_SPECIALIST_DISCOVERY", "1")
+    monkeypatch.setattr(specialists, "_rows", [])
+    monkeypatch.setattr(specialists, "_notify", None)
+    assert specialists.register_handlers({"weekly_report": object()}, "python", parent="router") == 1
     _startup_report.StartupReporter()._send({
         "schema": "agenticdome.python-hooks.v1",
         "launch_id": "fixture-launch",
@@ -90,6 +95,7 @@ def test_startup_report_signs_only_registered_workload_metadata(tmp_path, monkey
     })
 
     [(path, headers, claims)] = requests
+    assert claims["specialists"] == [{"id":"weekly_report", "framework":"python", "source":"startup", "parent":"router"}]
     assert path == "/api/agentguard/runtime/startup-hook-report"
     assert "Authorization" not in headers
     assert claims["schema"] == "agenticdome.startup-hook-report.v1"

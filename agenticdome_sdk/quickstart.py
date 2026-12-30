@@ -31,6 +31,8 @@ class Signals:
         self.desktop = False
         self.include_tool_inputs = False
         self.tool_inputs = []
+        self.include_specialists = False
+        self.specialists = []
 
     def observe(self, relative, text):
         parts = Path(relative).parts
@@ -48,6 +50,9 @@ class Signals:
         if relative.endswith((".js", ".ts", ".mjs", ".tsx")):
             self.node_client |= "@modelcontextprotocol/sdk/client" in text
             self.custom |= bool(re.search(r"\b(?:dispatchTool|executeTool|invokeTool)\s*\(", text))
+        if self.include_specialists and parts[-1] in {"agents.json", "agent_routes.json"}:
+            from .specialists import inspect_config
+            inspect_config(text, self.specialists)
         if relative.endswith(".json") and '"mcpServers"' in text:
             self.desktop = True
         if not relative.endswith(".py"):
@@ -56,6 +61,9 @@ class Signals:
             tree = ast.parse(text)
         except (SyntaxError, ValueError, RecursionError):
             return
+        if self.include_specialists:
+            from .specialists import inspect_tree
+            inspect_tree(tree, self.specialists)
         if self.include_tool_inputs:
             _collect_inputs(tree, self.tool_inputs)
         # Detect a service that already invokes the launcher in a wrapper.

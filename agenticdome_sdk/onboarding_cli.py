@@ -3087,6 +3087,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     connect_parser = subparsers.add_parser("connect", help="Approve a workload, assess SDK and MCP coverage, and get startup instructions.")
     connect_parser.add_argument("--plan", action="store_true", help="Also request private sidecar analysis and prepare a review patch (the original Connect flow)")
+    connect_parser.add_argument("--include-specialists", action="store_true",
+                                help="Review specialist IDs, routing hints and optional agenticdome.specialists.json. Enables signed inventory on this connected installation.")
     connect_parser.add_argument("--include-tool-inputs", action="store_true",
                                 help="Guided Connect only. Include a reviewable list of Python tool and input names and simple types. Never sends values.")
     connect_parser.add_argument("--fixed-startup", action="store_true", help="Recommend integration for a service whose startup command cannot change")

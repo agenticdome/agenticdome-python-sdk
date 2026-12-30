@@ -208,6 +208,15 @@ def run_connect(root: Path, args: Any) -> Dict[str, Any]:
         approval = urlsplit(url)
         if (approval.scheme, approval.netloc) != (urlsplit(portal).scheme, urlsplit(portal).netloc):
             raise SystemExit("Approval must use the selected portal.")
+    specialists = bool(getattr(args, "include_specialists", False))
+    if specialists and not guided:
+        raise SystemExit("--include-specialists requires guided Connect.")
+    if specialists:
+        from .specialists import manifest
+        try:
+            declared = manifest(root)
+        except (ValueError, OSError, RecursionError):
+            raise SystemExit("Check agenticdome.specialists.json. Use up to 40 non-secret IDs with frameworks and optional parent, task and tool identifiers.") from None
     include_inputs = bool(getattr(args, "include_tool_inputs", False))
     if include_inputs and not guided:
         raise SystemExit("--include-tool-inputs requires guided Connect without --plan or --open-pr.")
@@ -221,6 +230,7 @@ def run_connect(root: Path, args: Any) -> Dict[str, Any]:
     state_dir = _check_connect_directory(root)
     signals = quickstart.Signals()
     signals.include_tool_inputs = include_inputs
+    signals.include_specialists = specialists
     report = inspect_repository(root, remote_analysis=False, signals=signals)
     if report.get("scope", {}).get("complete") is not True:
         raise SystemExit(_scope_gap_message(report))
@@ -231,6 +241,13 @@ def run_connect(root: Path, args: Any) -> Dict[str, Any]:
     summary = {k: plan[k] for k in ("method", "reasons", "automatic", "explicit", "mcp", "roles")}
     if re.fullmatch(r"[0-9][0-9A-Za-z.+_-]{0,63}", version):
         summary["sdk_version"] = version
+    if specialists:
+        rows = declared + signals.specialists
+        summary["specialists"] = rows[:40]
+        summary["specialists_partial"] = len(rows) > 40
+        print("Review caller and task names below. Signed startup reports can also include new specialist IDs and tool names on this installation. No permissions are granted.")
+        if len(rows) > 40:
+            print("Partial inventory. Only the first 40 entries will be sent.")
     if include_inputs:
         summary["tool_inputs"] = signals.tool_inputs
         print("Optional input inventory: up to 25 Python definitions or call sites, 20 fields each. Check the names before confirming.")
@@ -288,6 +305,7 @@ def run_connect(root: Path, args: Any) -> Dict[str, Any]:
         _write_json(state_dir / "connect-session.json", {
             "schema": "agenticdome.connect-state.v1", "portal": portal, "tenant_id": session["tenant_id"],
             "workload_uuid": workload_uuid, "environment": args.environment,
+            **({"specialists": True} if specialists else {}),
         })
         return {"status": "assessed", "workload_uuid": workload_uuid, "assessment": plan,
                 "instructions": quickstart.guidance(plan, session, portal, registration, workload_uuid),

@@ -178,3 +178,42 @@ def test_optional_inputs_respect_scope_and_limits():
     s.observe("app.py", code)
     assert len(s.tool_inputs) == 25
     assert all(len(t["fields"]) == 20 for t in s.tool_inputs)
+
+
+def test_specialists_connect_explicit_names_only(portal):
+    Path("agents.json").write_text(json.dumps({"agents":[{"id":"finance", "framework":"python", "prompt":"never export"}]}))
+    Path("agent_routes.json").write_text(json.dumps({"routes":{"forecast":"never export"}}))
+    Path("main.py").write_text('from agents import Agent\nAGENT_HANDLERS={"stats": handle}\n'
+                               'a=Agent(name="assistant",instructions="never export this text")\n')
+    Path("agenticdome.specialists.json").write_text(json.dumps({
+        "schema":"agenticdome.specialists.v1", "specialists":[
+            {"id":"reporter","framework":"python","parent":"assistant","task":"report","tool":"reports.read"}]}))
+    _command.main(CMD)
+    assert "specialists" not in portal[2]["capabilities"]["onboarding"]
+    _command.main(CMD + ["--include-specialists"])
+    info = portal[5]["capabilities"]["onboarding"]
+    assert {r["source"] for r in info["specialists"]} == {"manifest", "route", "definition"}
+    assert "never export" not in json.dumps(info)
+    assert info["specialists"][0]["parent"] == "assistant"
+    assert {"finance", "forecast", "assistant", "stats"} <= {s["id"] for s in info["specialists"]}
+    Path("agenticdome.specialists.json").write_text('{"schema":"agenticdome.specialists.v1","specialists":[{"id":"reporter","framework":"python","token":"secret"}]}')
+    with pytest.raises(SystemExit, match="specialists.json"):
+        _command.main(CMD + ["--include-specialists"])
+
+
+def test_runtime_specialists_opt_in_bound_and_dedupe(monkeypatch):
+    from agenticdome_sdk import specialists as s
+    monkeypatch.setattr(s, "_rows", [])
+    notifications = []
+    monkeypatch.setattr(s, "_notify", lambda: notifications.append(True))
+    monkeypatch.setenv("AGENTICDOME_SPECIALIST_DISCOVERY", "0")
+    assert not s.register_specialist("chat", "python")
+    monkeypatch.setenv("AGENTICDOME_SPECIALIST_DISCOVERY", "1")
+    assert not s.register_specialist("admi_"+"b"*64, "python")
+    assert s.register_specialist("chat","python",parent="router",tool="reply")
+    assert not s.register_specialist("chat","python",parent="router",tool="reply")
+    assert s.snapshot()[0]["tool"] == "reply"
+    for i in range(60):
+        s.observe("runtime",f"worker_{i}","python")
+    assert len(s.snapshot()) == 41 and len(notifications) == 61
+    assert s.snapshot()[0]["id"] == "worker_59"

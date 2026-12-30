@@ -194,6 +194,7 @@ def _attach_guardrail(module, surface, guardrail_type):
     @functools.wraps(original)
     def configure(agent):
         original(agent)
+        _record_agent(agent)
         for name, guard in tuple(guards.items()):
             attribute = f"{name}_guardrails"
             existing = getattr(agent, attribute)
@@ -218,6 +219,12 @@ async def _maybe_await(value):
     if inspect.isawaitable(value):
         return await value
     return value
+
+
+def _record_agent(agent):
+    from .specialists import observe as inventory
+    inventory("framework", _env("AGENTICDOME_AGENT_ID") or _agent_name(agent, ""),
+              _env("AGENTICDOME_PLATFORM") or "openai_agents_sdk")
 
 
 def _agent_name(agent, fallback):
@@ -297,6 +304,8 @@ class _AgenticDomeLifecycleHooks:
         if "handoff" in self._enabled:
             target_id = self._named_agent or _agent_name(agent, "openai-agent")
             source_id = _agent_name(source, "openai-source-agent")
+            from .specialists import observe as inventory
+            inventory("framework", target_id, _env("AGENTICDOME_PLATFORM") or "openai_agents_sdk", parent=source_id)
             session = AgenticDomeOpenAIAgentsFirewall._explicit_session_id(context)
             payload = {
                 "source_agent_id": source_id,
@@ -360,6 +369,7 @@ def _attach_agent_hook(module, surface):
     @functools.wraps(original)
     def configure(agent):
         original(agent)
+        _record_agent(agent)
         existing = getattr(agent, "hooks", None)
         if isinstance(existing, _AgenticDomeLifecycleHooks):
             existing._enabled.update(enabled)
