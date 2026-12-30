@@ -178,6 +178,30 @@ class ApprovalRequired(AgenticDomeError):
 _CALL_IDENTITIES=ContextVar('agenticdome_client_identities',default=None)
 
 
+_METADATA = {"/mesh/validate", "/mesh/content/inspect", "/mesh/evidence/events", "/mesh/evidence/outcomes"}
+_ACTIONS = _METADATA | {"/tools/surface-policy", "/a2a", "/a2a/decision/verify", "/mcp", "/tools/guardrail/validate", "/tools/execution/resolve",
+                        "/tools/execution/authorize", "/tools/execution/policy", "/identity/v1/delegate",
+                        "/identity/v1/token", "/gateway/v1/guard", "/gateway/v1/guard/ready"}
+
+
+def _sdk_action(path):
+    return path in _ACTIONS or bool(re.fullmatch(r"/tools/approvals/[a-f0-9-]{36}/grant", path))
+
+
+def _caller(payload):
+    body = payload if isinstance(payload, dict) else {}
+    params = body.get("params")
+    if isinstance(params, dict):
+        if body.get("method") == "message/send" and isinstance(params.get("input"), dict):
+            body = params["input"]
+        elif isinstance(params.get("arguments"), dict):
+            body = params["arguments"]
+        elif params.get("agent_id"):
+            body = params
+    context = body.get("policy_context") or {}
+    return body.get("agent_id"), context.get("platform") or body.get("platform")
+
+
 class AgenticDomeClient:
     """
     Official Python SDK for the AgenticDome Action Firewall.
@@ -222,6 +246,8 @@ class AgenticDomeClient:
         self.ownership_guard = ownership_guard
         self._managed_token_lock=None
         self._managed_token_cache={}
+        self._identity_required = any(_env_or_file_configured("AGENTICDOME_" + name) for name in (
+            "IDENTITY_DEPLOYMENT", "AGENT_CREDENTIAL", "WORKLOAD_TOKEN", "AGENT_TOKEN"))
         self.mode = resolve_mode(mode)
         self.is_simulation = self.mode == LOCAL_SIM_MODE
         configured_api_base = api_base or os.getenv("AGENTICDOME_API_BASE", "")
@@ -429,8 +455,6 @@ class AgenticDomeClient:
     @contextmanager
     def identity_context(self,*,user_token: Optional[str]=None,delegation_token: Optional[str]=None,task_id: Optional[str]=None):
         """Bind one request/task identity to existing hooks without sharing it across tasks."""
-        if self._federated_identity is not None and any(value is not None for value in (user_token, delegation_token, task_id)):
-            raise AgenticDomeError("Workload identity does not support delegated identity context")
         if user_token and delegation_token:raise ValueError('Use a user token or a delegation token, not both')
         if delegation_token and not task_id:raise ValueError('A delegation token requires its task ID')
         contexts=dict(_CALL_IDENTITIES.get() or {});headers=dict(contexts.get(id(self),{}))
@@ -468,23 +492,44 @@ class AgenticDomeClient:
 
     def _managed_headers(self,path,json_body,headers,*,allow_redirects=None):
         """Fail closed on old runtimes; reuse a short-lived token across existing hooks."""
-        if not path.startswith(('/tools/','/a2a','/mcp')):
-            return headers
+        if path == "/identity/v1/enrol":
+            return {k: v for k,v in headers.items() if k not in {
+                "X-AgenticDome-User-Token", "X-AgenticDome-Delegation-Token", "X-AgenticDome-Task-Id"}}
+        if not _sdk_action(path) and not path.startswith("/tools/"):
+            # Never forward deployment or user proof to unrelated APIs.
+            return {k:v for k,v in headers.items() if not k.lower().startswith("x-agenticdome-")}
+        if headers.get("X-AgenticDome-Agent-Credential") and headers.get("X-AgenticDome-Workload-Token"):
+            raise AgenticDomeError("Choose one deployment proof")
+        if self._identity_required or any(headers.get(h) for h in (
+                "X-AgenticDome-Deployment", "X-AgenticDome-Agent-Token",
+                "X-AgenticDome-Workload-Token", "X-AgenticDome-Agent-Credential")):
+            self._identity_required = True
+            if str(headers.get("X-Tenant-Id")) != self.tenant_id:
+                raise AgenticDomeError("Managed identity belongs to another tenant")
+            if not (headers.get("X-AgenticDome-Agent-Token") or
+                    headers.get("X-AgenticDome-Deployment") and
+                    (headers.get("X-AgenticDome-Agent-Credential") or headers.get("X-AgenticDome-Workload-Token"))):
+                raise AgenticDomeError("Managed deployment proof is missing")
         if not any(headers.get(h) for h in ('X-AgenticDome-Deployment','X-AgenticDome-Agent-Token')):
             if headers.get('X-AgenticDome-User-Token') or headers.get('X-AgenticDome-Delegation-Token'):raise AgenticDomeError('Configure deployment proof or an enrolled agent token before supplying delegated identity')
             return headers
         import hashlib,time
         body=json_body if isinstance(json_body,dict) else {}
         params=body.get('params') if isinstance(body.get('params'),dict) else {}
-        if isinstance(params.get('arguments'),dict):body=params['arguments']
+        if body.get('method') == 'message/send' and isinstance(params.get('input'),dict):body=params['input']
+        elif isinstance(params.get('arguments'),dict):body=params['arguments']
         elif params.get('agent_id'):body=params
         context=body.get('policy_context') if isinstance(body.get('policy_context'),dict) else {}
         native=body.get('agent_id') or headers.get('X-AgenticDome-Agent-Id') or 'application'
         framework=context.get('platform') or body.get('platform') or headers.get('X-AgenticDome-Agent-Framework') or 'gateway'
+        if path in _METADATA and not body.get('agent_id') and not headers.get('X-AgenticDome-Agent-Id') and not headers.get('X-AgenticDome-Agent-Token'):
+            raise AgenticDomeError("Set AGENTICDOME_AGENT_ID for content and evidence requests without a caller")
         from .specialists import observe as inventory
         inventory("runtime", native, framework, parent=body.get("source_agent_id"), tool=body.get("tool_name"))
         explicit=headers.get('X-AgenticDome-Agent-Token')
         proof=explicit or headers.get('X-AgenticDome-Agent-Credential') or headers.get('X-AgenticDome-Workload-Token') or ''
+        if explicit and not self.api_key:
+            return headers  # runtime verifies token and current grant on every call
         cache_key=hashlib.sha256(json.dumps([headers.get('X-Tenant-Id'),headers.get('X-AgenticDome-Deployment'),native,framework,proof]).encode()).hexdigest()
         if self._managed_token_lock is None:
             self._managed_token_lock=threading.RLock()
@@ -496,12 +541,15 @@ class AgenticDomeClient:
                 endpoint = (
                     "/identity/v1/introspect" if explicit
                     else "/identity/v1/workload" if workload_proof
-                    else "/identity/v1/enrol"
+                    else "/identity/v1/enrol" if self.api_key else "/identity/v1/sdk"
                 )
                 payload={'token':explicit} if explicit else {'agent_id':native,'framework':framework}
-                redirect_options = {} if allow_redirects is None else {"allow_redirects": allow_redirects}
+                if workload_proof:
+                    if self.api_key:
+                        raise AgenticDomeError("Workload exchange cannot use a Runtime API key")
+                redirect_options = {"allow_redirects": False}
                 result=self.session.request(method='POST',url=self.api_base+endpoint,headers=clean,json=payload,timeout=self._timeout_tuple(None),**redirect_options)
-                if not result.ok or (allow_redirects is False and 300 <= result.status_code < 400):
+                if not result.ok or 300 <= result.status_code < 400:
                     if not explicit:
                         _check_identity_refusal(result)
                     raise AgenticDomeHTTPError(result.status_code,'Managed identity could not be verified. Check deployment approval and update the assigned sidecar.',result.text)
@@ -511,7 +559,7 @@ class AgenticDomeClient:
                         raise AgenticDomeError('Managed agent token is not active')
                     token=explicit;expires=float(issued.get('exp',0))
                 else:
-                    if workload_proof and (
+                    if (workload_proof or not self.api_key) and (
                         issued.get("token_type") != "Bearer"
                         or issued.get("deployment_id") != headers.get("X-AgenticDome-Deployment")
                     ):
@@ -737,20 +785,28 @@ class AgenticDomeClient:
         url = f"{self.api_base}{path}"
         federation = self._federated_identity
         if federation is not None:
-            if path != "/tools/guardrail/validate" or method.upper() != "POST" or use_bearer or extra_headers:
-                raise AgenticDomeError("Workload identity is available for SDK guardrail validation")
+            if not _sdk_action(path) or use_bearer or set(extra_headers or {}) - {"X-AgenticDome-Agent-Id","X-AgenticDome-Agent-Framework"}:
+                raise AgenticDomeError("Unsupported workload identity endpoint or credential")
             if tenant_id is not None and str(tenant_id) != federation.tenant_id:
                 raise AgenticDomeError("Workload identity is bound to a different tenant")
+            native, framework = _caller(json_body)
+            if (any(v and v != federation.agent_id for v in (native, (extra_headers or {}).get("X-AgenticDome-Agent-Id")))
+                    or any(v and v != federation.framework for v in (framework, (extra_headers or {}).get("X-AgenticDome-Agent-Framework")))):
+                raise AgenticDomeError("Use the matching agent’s federated client")
             headers = {
                 "User-Agent": self.user_agent, "Accept": "application/json", "Content-Type": "application/json",
                 "X-Tenant-Id": federation.tenant_id, "X-AgenticDome-Agent-Token": federation.token(),
             }
+            headers.update({k:v for k,v in (_CALL_IDENTITIES.get() or {}).get(id(self),{}).items() if v})
             allow_redirects = False
         else:
             headers = self._headers(tenant_id=tenant_id, use_bearer=use_bearer, extra_headers=extra_headers)
-            # Gateway guards already verify direct workload proofs.
-            if path not in {"/gateway/v1/guard", "/gateway/v1/guard/ready"}:
-                headers = self._managed_headers(path, json_body, headers, allow_redirects=allow_redirects)
+            headers = self._managed_headers(path, json_body, headers, allow_redirects=False)
+            if path == "/identity/v1/enrol" and not self.api_key:
+                path = "/identity/v1/sdk"
+                url = self.api_base + path
+            if any(k.lower().startswith("x-agenticdome-") for k in headers):
+                allow_redirects = False
         from ._registration_proof import proof
         registration = proof(path, headers.get("X-Tenant-Id"), json_body) if method.upper() == "POST" else None
         if registration:
@@ -769,7 +825,7 @@ class AgenticDomeClient:
         if allow_redirects is False and 300 <= response.status_code < 400:
             raise AgenticDomeHTTPError(response.status_code, "Gateway redirects are not allowed", "")
         if not response.ok:
-            if path in ("/identity/v1/enrol", "/identity/v1/workload"):
+            if path in ("/identity/v1/enrol", "/identity/v1/sdk", "/identity/v1/workload"):
                 _check_identity_refusal(response)
             try:
                 payload = response.json()
@@ -778,6 +834,9 @@ class AgenticDomeClient:
                 message = response.text
             raise AgenticDomeHTTPError(response.status_code, message, response.text)
 
+        if (path in _METADATA and "X-AgenticDome-Agent-Token" in headers
+                and response.headers.get("X-AgenticDome-Identity") != "verified"):
+            raise AgenticDomeError("Update the assigned runtime to confirm verified identity for metadata")
         if registration and response.headers.get("X-AgenticDome-Registration") != "verified":
             raise AgenticDomeError("Update the assigned sidecar to verify signed workload decisions")
         if not response.text.strip():
@@ -1423,7 +1482,7 @@ class AgenticDomeClient:
             from .auto import _surface_policy_configured
 
             if _surface_policy_configured():
-                # The legacy mesh endpoint does not attach deployment identity.
+                # Surface-specific policy uses the tools endpoint.
                 return self._request("POST", "/tools/guardrail/validate", json_body=payload,
                                      tenant_id=tenant_id, allow_redirects=False)
         return self._request("POST", "/mesh/validate", json_body=payload, tenant_id=tenant_id)

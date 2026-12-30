@@ -77,7 +77,7 @@ def test_federated_client_uses_the_preissued_token_without_an_api_key_or_exchang
 
     def guardrail(**options):
         requests_seen.append(options)
-        return SimpleNamespace(status_code=200, ok=True, text='{"verdict":"ALLOWED"}',
+        return SimpleNamespace(status_code=200, ok=True, headers={"X-AgenticDome-Identity":"verified"}, text='{"verdict":"ALLOWED"}',
                                json=lambda: {"verdict": "ALLOWED"})
 
     monkeypatch.setattr(sdk.session, "request", guardrail)
@@ -90,8 +90,18 @@ def test_federated_client_uses_the_preissued_token_without_an_api_key_or_exchang
             sdk._request("GET", "/tools/provenance/status")
         with pytest.raises(AgenticDomeError):
             sdk._request("POST", "/tools/guardrail/validate", tenant_id="different-tenant")
-        with pytest.raises(AgenticDomeError), sdk.identity_context(user_token="fictional-user-token"):
-            pytest.fail("Federated workload identities cannot carry an unverified user token")
+        with sdk.identity_context(user_token="fictional-user-token"):
+            sdk.guardrail_validate(text="Fixture", direction="input", agent_id="fixture-agent")
+            assert requests_seen[-1]["headers"]["X-AgenticDome-User-Token"] == "fictional-user-token"
+        sdk.guardrail_validate(text="Fixture", direction="input", agent_id="fixture-agent")
+        assert "X-AgenticDome-User-Token" not in requests_seen[-1]["headers"]
+        for path in ("/mcp","/a2a","/tools/execution/authorize","/gateway/v1/guard",
+                     "/mesh/content/inspect","/mesh/evidence/events","/mesh/evidence/outcomes","/mesh/validate"):
+            with sdk.identity_context(delegation_token="scoped", task_id="case-1"):
+                sdk._request("POST",path,json_body={"agent_id":"fixture-agent","platform":"python"})
+            assert requests_seen[-1]["headers"]["X-AgenticDome-Delegation-Token"]=="scoped"
+        with pytest.raises(AgenticDomeError):
+            sdk._request("POST","/mcp",json_body={"params":{"arguments":{"agent_id":"different"}}})
     assert len(exchanges) == 1
     url, request = exchanges[0]
     assert url == "https://runtime.example.test/identity/v1/workload"
@@ -103,7 +113,7 @@ def test_federated_client_uses_the_preissued_token_without_an_api_key_or_exchang
         assert "X-AgenticDome-Workload-Token" not in request["headers"]
         assert request["allow_redirects"] is False
         assert request["json"]["platform"] == "python"
-    assert len(requests_seen) == 3
+    assert len(requests_seen) == 13
     assert "unrelated-fictional-key" not in json.dumps(requests_seen)
     assert sdk.session.trust_env is False
 

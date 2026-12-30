@@ -18,7 +18,7 @@ def configured_target():
     api_base = os.getenv("AGENTICDOME_API_BASE", "").strip().rstrip("/")
     tenant = os.getenv("AGENTICDOME_TENANT_ID", "").strip()
     deployment = os.getenv("AGENTICDOME_IDENTITY_DEPLOYMENT", "").strip()
-    if not all((api_base, tenant, deployment, os.getenv("AGENTICDOME_API_KEY", "").strip(),
+    if not all((api_base, tenant, deployment,
                 os.getenv("AGENTICDOME_AGENT_ID", "").strip(), os.getenv("AGENTICDOME_AGENT_FRAMEWORK", "").strip())):
         return None
     if not any(os.getenv(name, "").strip() for name in (

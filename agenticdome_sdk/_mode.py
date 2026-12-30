@@ -40,6 +40,9 @@ def managed_workload_credentials_available(api_base: str, tenant_id: str) -> boo
     ).strip()
     if not deployment:
         return False
+    if os.getenv("AGENTICDOME_WORKLOAD_IDENTITY_PROVIDER","").strip():
+        # The selected provider validates its own required settings before use.
+        return True
     proof_names = (
         "AGENTICDOME_AGENT_TOKEN",
         "AGENTICDOME_AGENT_CREDENTIAL",

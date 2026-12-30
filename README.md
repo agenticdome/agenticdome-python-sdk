@@ -704,7 +704,7 @@ No API base, API key, tenant ID, or third-party framework package is needed to r
 
 Local simulation is deliberately limited: it uses the bundled public baseline, does not execute tools, does not use tenant policy, topology, signed provenance, runtime telemetry, decision tokens, or execution receipts, and cannot satisfy an enforced execution broker. It is refused whenever `AGENTICDOME_PRODUCTION_MODE=true`.
 
-### Required variables
+### Variables for Runtime API key mode
 
 ```bash
 export AGENTICDOME_API_BASE="https://demo-sidecar.agenticdome.io"   # tenant runtime sidecar, not the console URL
@@ -712,7 +712,17 @@ export AGENTICDOME_API_KEY="your_api_key_abc123..."
 export AGENTICDOME_TENANT_ID="your_tenant_id_xyz789..."
 ```
 
-### Keyless guardrail calls with workload identity
+## Short-lived identity for SDK actions
+
+Upgrade the assigned sidecar first. In Connect → SDK open **SDK identity compatibility**. In Identify → Deployments → Edit deployment disable automatic agent enrolment and approve every required agent ID and framework. Enable **Allow SDK actions without a Runtime API key** only for deployments that need it. For workload federation also enable **Allow workload token exchange**. Wait for signed runtime confirmation. Existing guardrail-only grants stay limited.
+
+Set AGENTICDOME_API_BASE to the assigned HTTPS runtime, AGENTICDOME_TENANT_ID, AGENTICDOME_IDENTITY_DEPLOYMENT, AGENTICDOME_AGENT_ID and AGENTICDOME_AGENT_FRAMEWORK. For managed credentials use AGENTICDOME_AGENT_CREDENTIAL_FILE pointing to your private mount. With no API key the runtime exchanges this proof at /identity/v1/sdk. With a Runtime API key the client uses /identity/v1/enrol and continues to send the key with requests. For federation supply fresh platform proof to /identity/v1/workload without any API key. A projected token must be renewable. A failed exchange stops the request. Never catch a refusal and replay it with a key.
+
+The SDK substitutes a cached agent token for the deployment proof on supported tool checks, A2A, MCP, execution, native Gateway guard, content review, runtime evidence and delegation requests. Gateway access still requires the correct Gateway principal and route. Configure a separate user issuer and client for human delegation. Keep user tokens request-scoped. Protect the matching workload signing key at AGENTICDOME_ATTESTATION_KEY_PATH and set AGENTICDOME_WORKLOAD_UUID for registered actions. Verify an allow and a deny for each caller after deployment. Confirm the evidence includes the expected registration and environment. A receipt submitted by the SDK remains SDK-reported.
+
+Use client.identity_context(user_token=verified_user_token) as a context manager for a single request. On the receiving client use identity_context(delegation_token=token, task_id=task_id) for the matching task. Close the federated identity at shutdown.
+
+### Workload identity exchange
 
 A manager can enable **Allow workload token exchange** on a managed deployment with an approved
 Kubernetes service account or external OpenID Connect issuer. Use the deployment's
@@ -749,7 +759,7 @@ environment. Set `AGENTICDOME_WORKLOAD_IDENTITY_PROVIDER` to one of
 `AGENTICDOME_AGENT_FRAMEWORK`. When those settings are present and no API key,
 bearer token or service token is configured, `AgenticDomeClient()` prewarms the
 workload exchange at startup and sends only the short-lived agent token on
-guardrail decisions.
+guardrail decisions and other authorised SDK actions. Use one client per approved agent and framework.
 
 In GitHub Actions, grant the job `id-token: write`, then pass
 `proof=github_actions_token("approved-audience")` using the function from

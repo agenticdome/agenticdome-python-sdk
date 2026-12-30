@@ -110,7 +110,7 @@ class VerifiedActionReporter:
     @property
     def enabled(self) -> bool:
         return bool(self.tenant_id and ((self.portal and self.access_token) or
-                    (self.runtime_base.startswith(("https://", "http://")) and self.api_key)))
+                    (self.runtime_base.startswith(("https://", "http://")) and (self.api_key or self.sender))))
 
     def stats(self) -> Dict[str, Any]:
         return dict(self._stats, pending=self._queue.unfinished_tasks, enabled=self.enabled, transport="runtime" if self.runtime_mode else "portal")

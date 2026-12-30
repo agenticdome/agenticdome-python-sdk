@@ -184,12 +184,15 @@ def _keyless_identity_session(calls, *, tenant_id="tenant-fixture"):
                 "headers": dict(headers or {}),
                 "kwargs": kwargs,
             })
-            if path == "/identity/v1/enrol":
+            assert kwargs["allow_redirects"] is False
+            if path == "/identity/v1/sdk":
+                assert "X-AgenticDome-Agent-Token" not in (headers or {})
                 assert "X-API-Key" not in (headers or {})
                 assert (headers or {}).get("X-AgenticDome-Deployment") == "deployment-fixture"
                 assert (headers or {}).get("X-AgenticDome-Agent-Credential") == "fixture-workload-proof"
                 assert (json or {}).get("agent_id") == "agenticdome-canary"
                 return _FakeResponse({
+                    "deployment_id": "deployment-fixture",
                     "access_token": "fixture-agent-identity-token",
                     "expires_in": 300,
                     "token_type": "Bearer",
@@ -617,7 +620,7 @@ def test_first_block_canary_uses_keyless_workload_identity_without_api_key(tmp_p
     assert proof["action_path"]["policy_context_verified"] is True
     assert [attempt["observed_handler_calls"] for attempt in proof["attempts"]] == [0, 1]
     assert [call["path"] for call in calls] == [
-        "/identity/v1/enrol",
+        "/identity/v1/sdk",
         "/tools/guardrail/validate",
         "/tools/guardrail/validate",
     ]
@@ -667,7 +670,7 @@ def test_startup_canary_accepts_keyless_workload_identity_runtime_config(tmp_pat
     assert written["action_path"]["client_transports"] == ["AgenticDomeClient._request"]
     assert written["action_path"]["request_paths"] == ["/tools/guardrail/validate"]
     assert [call["path"] for call in calls] == [
-        "/identity/v1/enrol",
+        "/identity/v1/sdk",
         "/tools/guardrail/validate",
         "/tools/guardrail/validate",
     ]
